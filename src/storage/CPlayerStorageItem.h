@@ -6,6 +6,10 @@
 class CPlayerStorageItem : public IPlayerStorageItem
 {
 public:
+    static constexpr int kMinCredits = -100000000;
+    static constexpr int kMaxCredits = 100000000;
+    static int           ClampCredits(std::int64_t credits);
+
     CPlayerStorageItem(edict_t* pent);
 
     virtual int         GetCredits() const;
@@ -34,6 +38,7 @@ public:
 
     void FlagSelf();
     void FlushData();
+    bool IsDirty() const { return m_bDirty; }
 
 private:
     std::string m_szStoragePath{};
@@ -54,7 +59,9 @@ public:
     int      m_iLastCredits = 0;
 
 private:
-    void ReadData();
+    void ResetToDefaultState(const std::string& steamId, int startScore);
+    bool ReadData();
+    bool TrySaveData();
     void MarkDirty();
 
 private:

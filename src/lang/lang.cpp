@@ -21,27 +21,30 @@ using lang_pair_t = struct lang_pair_s
 
 static std::unordered_map<std::string, std::vector<lang_pair_t*>> s_mapTranslations;
 static std::unordered_map<std::string, std::vector<lang_pair_t*>> s_mapUserTranslations;
+static std::vector<std::string>                                   s_vecAvailableLangs;
+static bool                                                       s_bAvailableLangsDirty = true;
 
 
 std::vector<std::string>& GetAvaliableLangs()
 {
-    static std::vector<std::string> langs;
-    if (langs.empty())
+    if (s_bAvailableLangsDirty)
     {
-        langs.reserve(s_mapTranslations.size() + s_mapUserTranslations.size());
+        s_vecAvailableLangs.clear();
+        s_vecAvailableLangs.reserve(s_mapTranslations.size() + s_mapUserTranslations.size());
         for (const auto& pair : s_mapTranslations)
         {
-            langs.push_back(pair.first);
+            s_vecAvailableLangs.push_back(pair.first);
         }
         for (const auto& pair : s_mapUserTranslations)
         {
-            langs.push_back(pair.first);
+            s_vecAvailableLangs.push_back(pair.first);
         }
         //合并重复项
-        std::sort(langs.begin(), langs.end());
-        langs.erase(std::unique(langs.begin(), langs.end()), langs.end());
+        std::sort(s_vecAvailableLangs.begin(), s_vecAvailableLangs.end());
+        s_vecAvailableLangs.erase(std::unique(s_vecAvailableLangs.begin(), s_vecAvailableLangs.end()), s_vecAvailableLangs.end());
+        s_bAvailableLangsDirty = false;
     }
-    return langs;
+    return s_vecAvailableLangs;
 }
 
 
@@ -49,7 +52,8 @@ std::string GetTranslation(edict_t* player, std::string key)
 {
     //玩家尚未建立存储（未进服/断线竞态）时退回默认语言，而不是解引用空指针
     auto        storage     = GetPlayerStorageItem(player);
-    std::string player_lang = storage ? std::string(storage->GetLang()) : GetEccoConfig()->DefaultLang;
+    const char* raw_lang    = storage ? storage->GetLang() : nullptr;
+    std::string player_lang = (raw_lang && raw_lang[0] != '\0') ? std::string(raw_lang) : GetEccoConfig()->DefaultLang;
     auto        user_it     = s_mapUserTranslations.find(player_lang);
     if (user_it == s_mapUserTranslations.end())
         user_it = s_mapUserTranslations.find(GetEccoConfig()->DefaultLang);
@@ -103,9 +107,12 @@ void ResetTranslations()
         }
     }
     s_mapUserTranslations.clear();
+    s_vecAvailableLangs.clear();
+    s_bAvailableLangsDirty = true;
 }
 void LoadTranslations()
 {
+    s_bAvailableLangsDirty = true;
     std::filesystem::path p(GetGameDir());
     p.append("addons/ecco/lang");
     if (!std::filesystem::exists(p))

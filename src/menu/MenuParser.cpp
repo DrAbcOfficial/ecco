@@ -99,10 +99,14 @@ static void ParseMenu(CEccoTextMenuExecutor* pParentExecutor, ecco_parser_item_t
         pExitExecutor->m_szId = "ecco_menu_exit";
         pMenu->AddItem(pExitExecutor);
     };
+    const int  itemsPerPage = MAX_ITEMS_PER_PAGE - 1;
+    const bool paginated    = pParserItem->aryChild.size() > MAX_ITEM_NO_PAGE;
     for (auto& child : pParserItem->aryChild)
     {
-        if (page > 0 && counter == 0)
+        if (paginated && counter == itemsPerPage)
         {
+            addBackItem();
+            addPrevPageItem();
             auto* pNextPageMenu      = CreateExecutor<CEccoTextMenuExecutor>();
             pNextPageMenu->m_szTitle = pMenu->m_szTitle;
             pNextPageMenu->m_szId    = "ecco_menu_next_page";
@@ -110,6 +114,8 @@ static void ParseMenu(CEccoTextMenuExecutor* pParentExecutor, ecco_parser_item_t
             pMenu->AddItem(pNextPageMenu);
             addExitItem();
             pMenu = pNextPageMenu;
+            page++;
+            counter = 0;
         }
         if (child->pScriptItem)
         {
@@ -131,35 +137,22 @@ static void ParseMenu(CEccoTextMenuExecutor* pParentExecutor, ecco_parser_item_t
             ParseMenu(pExecutor, child);
         }
         counter++;
-        if (pParserItem->aryChild.size() > MAX_ITEM_NO_PAGE &&
-            counter % (MAX_ITEMS_PER_PAGE - 1) == 0)
-        {
-            addBackItem();
-            addPrevPageItem();
-            page++;
-            counter = 0;
-        }
     }
 
-    const int itemsPerPage = MAX_ITEMS_PER_PAGE - 1;
-    const int result       = pParserItem->aryChild.size() % itemsPerPage;
-    if (page > 0)
+    if (paginated)
     {
-        if (result != 0)
+        for (int i = counter; i < itemsPerPage; i++)
         {
-            for (int i = result; i < itemsPerPage; i++)
-            {
-                pMenu->AddItem(nullptr);
-            }
-            addBackItem();
-            addPrevPageItem();
             pMenu->AddItem(nullptr);
-            addExitItem();
         }
+        addBackItem();
+        addPrevPageItem();
+        pMenu->AddItem(nullptr);
+        addExitItem();
     }
     else
     {
-        for (int i = pMenu->GetSize(); i <= MAX_ITEMS_PER_PAGE; i++)
+        for (size_t i = pMenu->GetSize(); i <= static_cast<size_t>(MAX_ITEMS_PER_PAGE); i++)
         {
             pMenu->AddItem(nullptr);
         }

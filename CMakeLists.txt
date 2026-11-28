@@ -312,6 +312,74 @@ if(ECCO_BUILD_TESTS)
     endif()
     add_test(NAME test_entity_op_bridge COMMAND test_entity_op_bridge)
 
+    add_executable(test_core_fixes
+        tests/test_core_fixes.cpp
+        src/config/CConfig.cpp
+        src/lang/lang.cpp
+        src/menu/MenuParser.cpp
+        src/menu/executor/CBaseEccoExecutor.cpp
+        src/menu/executor/CEccoBackExecutor.cpp
+        src/menu/executor/CEccoScriptExecutor.cpp
+        src/menu/executor/CEccoTextMenuExecutor.cpp
+        src/meta_utility.cpp
+        src/plugin/hook.cpp
+        src/scripts/CEccoScriptItem.cpp
+        src/scripts/CEccoScriptSystem.cpp
+        src/scripts/tcl_loader.cpp
+        src/storage/CPlayerStorageItem.cpp
+        src/storage/Storage.cpp
+    )
+    target_compile_features(test_core_fixes PRIVATE cxx_std_20)
+    target_include_directories(test_core_fixes PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty"
+        "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/tcl/generic"
+    )
+    target_link_libraries(test_core_fixes PRIVATE ecco_entity_op Metamod::SDK ${CMAKE_DL_LIBS})
+    if(MSVC)
+        target_compile_definitions(test_core_fixes PRIVATE WIN32 _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT WIN32)
+        target_compile_definitions(test_core_fixes PRIVATE PLATFORM_POSIX LINUX _LINUX)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            target_compile_options(test_core_fixes PRIVATE -m64 -fexceptions -frtti)
+            target_link_options(test_core_fixes PRIVATE -m64)
+        else()
+            target_compile_options(test_core_fixes PRIVATE -m32 -fexceptions -frtti)
+            target_link_options(test_core_fixes PRIVATE -m32)
+        endif()
+    endif()
+    if(ECCO_BUILD_TCL)
+        add_dependencies(test_core_fixes ecco_tcl)
+        add_test(NAME test_core_fixes COMMAND test_core_fixes "${ECCO_TCL_STAGE_DIR}/runtime")
+    else()
+        add_test(NAME test_core_fixes COMMAND test_core_fixes)
+    endif()
+
+    add_executable(test_angelscript_tcl_commands
+        tests/test_angelscript_tcl_commands.cpp
+        extensions/angelscript/angelscript/angelscript.cpp
+    )
+    target_compile_features(test_angelscript_tcl_commands PRIVATE cxx_std_20)
+    target_include_directories(test_angelscript_tcl_commands PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/extensions/angelscript"
+    )
+    target_link_libraries(test_angelscript_tcl_commands PRIVATE ASExt::SDK)
+    if(MSVC)
+        target_compile_definitions(test_angelscript_tcl_commands PRIVATE WIN32 _CRT_SECURE_NO_WARNINGS)
+    elseif(NOT WIN32)
+        target_compile_definitions(test_angelscript_tcl_commands PRIVATE PLATFORM_POSIX LINUX _LINUX)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            target_compile_options(test_angelscript_tcl_commands PRIVATE -m64)
+            target_link_options(test_angelscript_tcl_commands PRIVATE -m64)
+        else()
+            target_compile_options(test_angelscript_tcl_commands PRIVATE -m32)
+            target_link_options(test_angelscript_tcl_commands PRIVATE -m32)
+        endif()
+    endif()
+    add_test(NAME test_angelscript_tcl_commands COMMAND test_angelscript_tcl_commands)
+
     add_executable(plugin-smoke tests/plugin_smoke.cpp)
     target_compile_features(plugin-smoke PRIVATE cxx_std_20)
     target_include_directories(plugin-smoke PRIVATE

@@ -13,10 +13,13 @@ static std::unordered_map<std::string, CPlayerStorageItem*> s_mapPlayerStorage;
 
 void StorageMapEndHandle()
 {
-    StorageFlushAllDirty();
     for (auto& pair : s_mapPlayerStorage)
     {
         pair.second->FlagSelf();
+    }
+    StorageFlushAllDirty();
+    for (auto& pair : s_mapPlayerStorage)
+    {
         delete pair.second;
     }
     s_mapPlayerStorage.clear();

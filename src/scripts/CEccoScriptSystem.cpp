@@ -196,7 +196,8 @@ int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* inte
         return TCL_ERROR;
     }
 
-    std::vector<IEccoScriptSystem::ScriptContent*> args{};
+    std::vector<IEccoScriptSystem::ScriptContent> argValues;
+    argValues.reserve(given_args);
     for (int i = 1; i < argc; i++)
     {
         const char* arg = argv[i];
@@ -209,6 +210,7 @@ int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* inte
         }
 
         IEccoScriptSystem::ScriptArgType type = cmd->required_args[i - 1];
+        IEccoScriptSystem::ScriptContent item{};
         switch (type)
         {
             case IEccoScriptSystem::ScriptArgType::Int:
@@ -222,10 +224,9 @@ int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* inte
                     Tcl_AddErrorInfo(s_pTclinterp, cmd->args_str.c_str());
                     return TCL_ERROR;
                 }
-                auto item      = new IEccoScriptSystem::ScriptContent();
-                item->type     = IEccoScriptSystem::ScriptArgType::Int;
-                item->intValue = static_cast<int>(val);
-                args.push_back(item);
+                item.type     = IEccoScriptSystem::ScriptArgType::Int;
+                item.intValue = static_cast<int>(val);
+                argValues.push_back(item);
                 break;
             }
             case IEccoScriptSystem::ScriptArgType::Double:
@@ -239,10 +240,9 @@ int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* inte
                     Tcl_AddErrorInfo(s_pTclinterp, cmd->args_str.c_str());
                     return TCL_ERROR;
                 }
-                auto item         = new IEccoScriptSystem::ScriptContent();
-                item->type        = IEccoScriptSystem::ScriptArgType::Double;
-                item->doubleValue = val;
-                args.push_back(item);
+                item.type        = IEccoScriptSystem::ScriptArgType::Double;
+                item.doubleValue = val;
+                argValues.push_back(item);
                 break;
             }
             case IEccoScriptSystem::ScriptArgType::Float:
@@ -256,42 +256,42 @@ int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* inte
                     Tcl_AddErrorInfo(s_pTclinterp, cmd->args_str.c_str());
                     return TCL_ERROR;
                 }
-                auto item        = new IEccoScriptSystem::ScriptContent();
-                item->type       = IEccoScriptSystem::ScriptArgType::Float;
-                item->floatValue = val;
-                args.push_back(item);
+                item.type       = IEccoScriptSystem::ScriptArgType::Float;
+                item.floatValue = val;
+                argValues.push_back(item);
                 break;
             }
             case IEccoScriptSystem::ScriptArgType::Boolean:
             {
                 std::string lowerArg = arg;
                 std::transform(lowerArg.begin(), lowerArg.end(), lowerArg.begin(), ::tolower);
-                bool val        = (lowerArg == "1" || lowerArg == "true" || lowerArg == "yes");
-                auto item       = new IEccoScriptSystem::ScriptContent();
-                item->type      = IEccoScriptSystem::ScriptArgType::Boolean;
-                item->boolValue = val;
-                args.push_back(item);
+                bool val       = (lowerArg == "1" || lowerArg == "true" || lowerArg == "yes");
+                item.type      = IEccoScriptSystem::ScriptArgType::Boolean;
+                item.boolValue = val;
+                argValues.push_back(item);
                 break;
             }
             default:
             case IEccoScriptSystem::ScriptArgType::String:
             {
-                auto item      = new IEccoScriptSystem::ScriptContent();
-                item->type     = IEccoScriptSystem::ScriptArgType::String;
-                item->strValue = arg;
-                args.push_back(item);
+                item.type     = IEccoScriptSystem::ScriptArgType::String;
+                item.strValue = arg;
+                argValues.push_back(item);
                 break;
             }
         }
     }
 
-    IEccoScriptSystem::ScriptContent* const* argv2 = args.data();
-    auto                                     ret   = cmd->callback(cmd->interface, args.size(), argv2, cmd->user_args);
-    for (auto arg : args)
+    std::vector<IEccoScriptSystem::ScriptContent*> argPtrs;
+    argPtrs.reserve(argValues.size());
+    for (auto& item : argValues)
     {
-        delete arg;
+        argPtrs.push_back(&item);
     }
-    return (int)ret;
+
+    IEccoScriptSystem::ScriptContent* const* argv2 = argPtrs.data();
+    auto                                     ret   = cmd->callback(cmd->interface, static_cast<int>(argPtrs.size()), argv2, cmd->user_args);
+    return static_cast<int>(ret);
 }
 
 void CEccoScriptSystem::ReregisterCommands()
