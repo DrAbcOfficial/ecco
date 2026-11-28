@@ -17,7 +17,7 @@ mutil_funcs_t* gpMetaUtilFuncs;		// metamod utility functions
 plugin_info_t* gpPlugin_info;			// master plugin info
 
 static edict_t* GiveNamedItem_Common(edict_t* pev, const char* pszName, int spawnflags = 0) {
-	int istr = MAKE_STRING(pszName);
+	int istr = ALLOC_STRING(pszName);
 	edict_t* pent = CREATE_NAMED_ENTITY(istr);
 	if (FNullEnt(pent)) {
 		ALERT(at_console, "NULL Ent in GiveNamedItem!\n");
@@ -307,7 +307,7 @@ class CEccoPlugin : public IEccoPlugin {
 		});
 	g_pScriptSystem->CreateCommand("create_entity", "string classname", "create a entity", [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
 		const char* pszName = argv[0]->strValue;
-		int istr = MAKE_STRING(pszName);
+		int istr = ALLOC_STRING(pszName);
 		edict_t* pent = CREATE_NAMED_ENTITY(istr);
 		if (FNullEnt(pent)) {
 			interp->ThrowError("NULL ent", "NULL Ent in CreateNamedEntity!");
