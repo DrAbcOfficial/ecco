@@ -1026,6 +1026,99 @@ void TestIssue11CorruptedSaveValidation(const std::filesystem::path& storeDir)
     }
 }
 
+void TestDeferredRecovery(const std::filesystem::path& storeDir)
+{
+    auto*             config  = GetEccoConfig();
+    const std::string steamId = "STEAM_0_1_recovery";
+    const auto        path    = storeDir / steamId;
+    auto*             player  = SetupPlayer(8, "Recovery", steamId);
+    RawSaveData       original{};
+    std::strncpy(original.SteamId, steamId.c_str(), sizeof(original.SteamId) - 1);
+    original.Credits = 5000;
+    auto block       = [&] {
+        std::filesystem::remove(path);
+        Check(std::filesystem::create_directory(path), "block save record");
+        StorageClientPutinServerHandle(player);
+        Check(GetPlayerStorageItem(player)->HasPendingReadError(), "read is pending");
+    };
+    auto restore = [&] {
+        Check(std::filesystem::remove(path), "unblock save record");
+        WriteRawBytes(path, &original, sizeof(original));
+    };
+    static std::vector<int> oldBalances;
+    auto                    hook = +[](IPlayerStorageItem* item, int old, int& target) {
+        Check(item->GetPlayer() && GetPlayerStorageItem(item->GetPlayer()) == item && item->GetCredits() == old, "hook sees live player and actual balance");
+        oldBalances.push_back(old);
+        target += old / 1000;
+    };
+    config->StorePlayerScore = 2;
+    for (bool reconnect : {false, true})
+    {
+        block();
+        oldBalances.clear();
+        AddHook(Hook_Type::ON_PLAYER_CREDITS_CHANGED, reinterpret_cast<void*>(hook));
+        GetPlayerStorageItem(player)->AddCredits(10);
+        GetPlayerStorageItem(player)->AddCredits(20);
+        Check(oldBalances.empty(), "hook waits for real balance");
+        if (reconnect)
+            StorageClientDisconnectHandle(player);
+        restore();
+        StorageFlushAllDirty();
+        if (reconnect)
+            StorageClientPutinServerHandle(player);
+        Check(oldBalances == std::vector<int>{5000, 5015}, "hook runs once per transaction in order");
+        Check(GetPlayerStorageItem(player)->GetCredits() == 5040, "hook preserves original balance");
+        RemoveHook(Hook_Type::ON_PLAYER_CREDITS_CHANGED, reinterpret_cast<void*>(hook));
+        StorageClientDisconnectHandle(player);
+    }
+    config->StorePlayerScore = 0;
+    for (int timing = 0; timing < 3; ++timing)
+    {
+        block();
+        GetPlayerStorageItem(player)->AddCredits(100);
+        StorageClientDisconnectHandle(player);
+        if (timing == 2)
+            StorageClientPutinServerHandle(player);
+        restore();
+        if (timing == 0)
+            StorageFlushAllDirty();
+        if (timing != 2)
+            StorageClientPutinServerHandle(player);
+        GetPlayerStorageItem(player)->AddCredits(7);
+        StorageFlushAllDirty();
+        Check(GetPlayerStorageItem(player)->GetCredits() == config->PlayerStartScore + 7, "reset once at reconnect before new earnings");
+        StorageClientDisconnectHandle(player);
+    }
+    block();
+    StorageMapEndHandle();
+    Check(StoragePendingSaveCount() == 1, "flag-only policy change queued at map end");
+    restore();
+    StorageFlushAllDirty();
+    RawSaveData   saved{};
+    std::ifstream input(path, std::ios::binary);
+    input.read(reinterpret_cast<char*>(&saved), sizeof(saved));
+    Check(input.good() && saved.Flags == static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT), "flag-only change persisted");
+    input.close();
+    config->StorePlayerScore = 2;
+    StorageClientPutinServerHandle(player);
+    GetPlayerStorageItem(player)->SetCredits(7000);
+    std::filesystem::remove(path);
+    std::filesystem::create_directory(path);
+    StorageClientDisconnectHandle(player);
+    restore();
+    const auto oldDir = config->Path.Data;
+    config->Path.Data += "/.";
+    StorageClientPutinServerHandle(player);
+    Check(GetPlayerStorageItem(player)->GetCredits() == 7000, "equivalent path inherits queued snapshot");
+    GetPlayerStorageItem(player)->AddCredits(1);
+    StorageFlushAllDirty();
+    StorageClientDisconnectHandle(player);
+    config->Path.Data = oldDir;
+    StorageClientPutinServerHandle(player);
+    Check(GetPlayerStorageItem(player)->GetCredits() == 7001, "old snapshot cannot overwrite newer write");
+    StorageClientDisconnectHandle(player);
+}
+
 // Issue #12: clamp credits to [-100000000, 100000000], prevent overflow, and verify ScoreToCredits paths
 namespace Issue12Hooks
 {
@@ -1398,6 +1491,7 @@ int main()
     TestIssue9AdminAndLangPersistOnMapChange(storeDir);
     TestIssue10HookMutationDuringDispatch();
     TestIssue11CorruptedSaveValidation(storeDir);
+    TestDeferredRecovery(storeDir);
     TestIssue12CreditsClampingAndOverflow(storeDir);
     TestIssue14PaginatedMenuExit();
     TestIssue15TranslationHotReload(langDir);

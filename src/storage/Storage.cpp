@@ -94,27 +94,29 @@ void StorageClientPutinServerHandle(edict_t* pent)
         auto              saveIt      = s_mapPendingSaves.find(currentPath);
         auto              mergeIt     = s_mapPendingMerges.find(currentPath);
 
+        // 延迟的金币回调可能通过玩家实体查询存储；先注册对象，再加载和回放。
+        pItem                       = new CPlayerStorageItem(pent);
+        s_mapPlayerStorage[steamid] = pItem;
         if (saveIt != s_mapPendingSaves.end())
         {
             const auto snapshot = saveIt->second;
             s_mapPendingSaves.erase(saveIt);
             s_mapPendingMerges.erase(currentPath);
             if (CPlayerStorageItem::WriteSaveDataAtomically(snapshot.path, snapshot.data))
-                pItem = new CPlayerStorageItem(pent);
+                pItem->Load();
             else
-                pItem = new CPlayerStorageItem(pent, &snapshot, nullptr);
+                pItem->Load(&snapshot);
         }
         else if (mergeIt != s_mapPendingMerges.end())
         {
             const auto pendingOps = mergeIt->second;
             s_mapPendingMerges.erase(mergeIt);
-            pItem = new CPlayerStorageItem(pent, nullptr, &pendingOps);
+            pItem->Load(nullptr, &pendingOps);
         }
         else
         {
-            pItem = new CPlayerStorageItem(pent);
+            pItem->Load();
         }
-        s_mapPlayerStorage[steamid] = pItem;
     }
     else
         pItem = s_mapPlayerStorage[steamid];

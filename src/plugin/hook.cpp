@@ -10,6 +10,8 @@ template <typename Fn>
 class HookList
 {
 public:
+    bool Empty() const { return m_hooks.empty(); }
+
     void Add(Fn func)
     {
         if (!func)
@@ -98,6 +100,11 @@ HookList<Hook_OnPlayerCreditsChanged> s_hooksOnPlayerCreditsChanged;
 HookList<Hook_OnPlayerScoreToCredits> s_hooksOnPlayerScoreToCredits;
 HookList<Hook_OnMenuExcuted>          s_hooksOnMenuExcuted;
 } // namespace
+
+bool HasPlayerCreditsChangedHooks()
+{
+    return !s_hooksOnPlayerCreditsChanged.Empty();
+}
 
 void Call_OnPlayerCreditsChanged(IPlayerStorageItem* player, int oldCredits, int& credits)
 {

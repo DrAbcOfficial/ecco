@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 #include "api/IPlayerStorageItem.h"
 
 class CPlayerStorageItem : public IPlayerStorageItem
@@ -44,20 +45,27 @@ public:
 
     struct PendingMergeOps
     {
-        std::string     path;
-        std::string     steamId;
-        int             startScore       = 0;
-        bool            entryIsSeriesMap = false;
-        CreditTransform credits{};
-        bool            hasLangSet = false;
-        char            lang[16]{};
-        bool            hasAdminSet            = false;
-        short           adminLevel             = 0;
-        bool            hasFlagOverrides       = false;
-        bool            flagDeleteOnDisconnect = false;
-        bool            flagDeleteOnSeriesEnd  = false;
+        struct HookedCreditChange
+        {
+            CreditTransform preceding;
+            bool            absolute;
+            int             amount;
+        };
+        std::vector<HookedCreditChange> hookedChanges;
+        std::string                     path;
+        std::string                     steamId;
+        int                             startScore       = 0;
+        bool                            entryIsSeriesMap = false;
+        CreditTransform                 credits{};
+        bool                            hasLangSet = false;
+        char                            lang[16]{};
+        bool                            hasAdminSet            = false;
+        short                           adminLevel             = 0;
+        bool                            hasFlagOverrides       = false;
+        bool                            flagDeleteOnDisconnect = false;
+        bool                            flagDeleteOnSeriesEnd  = false;
 
-        bool HasAnyChange() const { return credits.HasChanges() || hasLangSet || hasAdminSet; }
+        bool HasAnyChange() const { return !hookedChanges.empty() || credits.HasChanges() || hasLangSet || hasAdminSet || hasFlagOverrides; }
         void Compose(const PendingMergeOps& next);
     };
 
@@ -72,7 +80,8 @@ public:
     static bool             WriteSaveDataAtomically(const std::string& path, const save_data_t& data);
     static MergeFlushResult TryMergeAndSaveAtomically(const PendingMergeOps& pending, PendingSaveSnapshot* outFallbackSnapshot);
 
-    explicit CPlayerStorageItem(edict_t* pent, const PendingSaveSnapshot* pendingSnapshot = nullptr, const PendingMergeOps* pendingMerge = nullptr);
+    explicit CPlayerStorageItem(edict_t* pent) : m_pPlayer(pent) {}
+    void Load(const PendingSaveSnapshot* pendingSnapshot = nullptr, const PendingMergeOps* pendingMerge = nullptr);
 
     virtual int         GetCredits() const;
     virtual const char* GetSteamId() const;
@@ -126,10 +135,10 @@ public:
 
 private:
     static ReadResult ReadDataFromPath(const std::string& path, const std::string& fallbackSteamId, save_data_t& outData);
-    static void       ApplyDeferredOpsToRecord(save_data_t& record, const PendingMergeOps& ops);
+    static void       ApplyDeferredOpsToRecord(save_data_t& record, const PendingMergeOps& ops, CPlayerStorageItem* player = nullptr);
     void              ResetToDefaultState(const std::string& steamId, int startScore);
     void              ApplyPostLoadResetIfNeeded(int startScore);
-    void              ApplyCredits(int targetCredits, bool isAbsoluteSet, std::int64_t delta);
+    void              ApplyCredits(int amount, bool isAbsoluteSet);
     ReadResult        ReadData();
     bool              TryResolvePendingRead();
     bool              TrySaveData();
