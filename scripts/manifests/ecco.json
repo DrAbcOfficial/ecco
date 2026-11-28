@@ -1,0 +1,23 @@
+{
+    "schemaVersion": 1,
+    "name": "ecco",
+    "gameVersions": [
+        "svencoop-8948",
+        "svencoop-10257"
+    ],
+    "platforms": [
+        "windows",
+        "linux"
+    ],
+    "symbols": {
+        "server": {
+            "CBaseEntity_Precache": "virtualFunction",
+            "CBaseEntity_TraceAttack": "virtualFunction",
+            "CBaseEntity_TakeDamage": "virtualFunction",
+            "CBaseEntity_TakeHealth": "virtualFunction",
+            "CBaseEntity_TakeArmor": "virtualFunction",
+            "CBaseEntity_IsPlayer": "virtualFunction",
+            "CBaseEntity_BeginRevive": "virtualFunction"
+        }
+    }
+}
