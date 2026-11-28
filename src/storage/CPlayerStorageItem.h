@@ -25,9 +25,54 @@ public:
         save_data_t data{};
     };
 
-    static bool WriteSaveDataAtomically(const std::string& path, const save_data_t& data);
+    // 用分段线性钳制函数 F(x) = clamp(x + shift, lo, hi) 精确等价表示任意序列的逐笔 SetCredits/AddCredits 组合，
+    // 确保读档恢复前触及 [-1e8, +1e8] 边界的多笔往返交易按逐笔钳制语义合并，且保持 O(1) 空间。
+    struct CreditTransform
+    {
+        int          lo       = kMinCredits;
+        int          hi       = kMaxCredits;
+        std::int64_t shift    = 0;
+        bool         modified = false;
 
-    explicit CPlayerStorageItem(edict_t* pent, const PendingSaveSnapshot* pendingSnapshot = nullptr);
+        bool HasChanges() const { return modified; }
+        void Reset();
+        void ComposeSet(int value);
+        void ComposeAdd(std::int64_t delta);
+        void Compose(const CreditTransform& next);
+        int  Apply(int baseCredits) const;
+    };
+
+    struct PendingMergeOps
+    {
+        std::string     path;
+        std::string     steamId;
+        int             startScore       = 0;
+        bool            entryIsSeriesMap = false;
+        CreditTransform credits{};
+        bool            hasLangSet = false;
+        char            lang[16]{};
+        bool            hasAdminSet            = false;
+        short           adminLevel             = 0;
+        bool            hasFlagOverrides       = false;
+        bool            flagDeleteOnDisconnect = false;
+        bool            flagDeleteOnSeriesEnd  = false;
+
+        bool HasAnyChange() const { return credits.HasChanges() || hasLangSet || hasAdminSet; }
+        void Compose(const PendingMergeOps& next);
+    };
+
+    enum class MergeFlushResult
+    {
+        Saved,
+        MergedWriteFailed,
+        RetryReadLater
+    };
+
+    static std::string      BuildStoragePath(const std::string& steamId);
+    static bool             WriteSaveDataAtomically(const std::string& path, const save_data_t& data);
+    static MergeFlushResult TryMergeAndSaveAtomically(const PendingMergeOps& pending, PendingSaveSnapshot* outFallbackSnapshot);
+
+    explicit CPlayerStorageItem(edict_t* pent, const PendingSaveSnapshot* pendingSnapshot = nullptr, const PendingMergeOps* pendingMerge = nullptr);
 
     virtual int         GetCredits() const;
     virtual const char* GetSteamId() const;
@@ -57,7 +102,10 @@ public:
     void                FlushData();
     bool                IsDirty() const { return m_bDirty; }
     bool                HasPendingReadError() const { return m_bReadFailed; }
+    bool                HasPendingMergeChanges() const { return m_bReadFailed && m_deferredOps.HasAnyChange(); }
+    const std::string&  GetStoragePath() const { return m_szStoragePath; }
     PendingSaveSnapshot CaptureSaveSnapshot() const { return PendingSaveSnapshot{m_szStoragePath, m_saveData}; }
+    PendingMergeOps     CapturePendingMergeOps() const;
 
 private:
     enum class ReadResult
@@ -77,23 +125,22 @@ public:
     std::int64_t m_iLastCredits = 0;
 
 private:
-    void       ResetToDefaultState(const std::string& steamId, int startScore);
-    void       ApplyPostLoadResetIfNeeded(int startScore);
-    void       ApplyCredits(int targetCredits, bool isAbsoluteSet, std::int64_t delta);
-    ReadResult ReadData();
-    bool       TryResolvePendingRead();
-    bool       TrySaveData();
-    void       MarkDirty();
+    static ReadResult ReadDataFromPath(const std::string& path, const std::string& fallbackSteamId, save_data_t& outData);
+    static void       ApplyDeferredOpsToRecord(save_data_t& record, const PendingMergeOps& ops);
+    void              ResetToDefaultState(const std::string& steamId, int startScore);
+    void              ApplyPostLoadResetIfNeeded(int startScore);
+    void              ApplyCredits(int targetCredits, bool isAbsoluteSet, std::int64_t delta);
+    ReadResult        ReadData();
+    bool              TryResolvePendingRead();
+    bool              TrySaveData();
+    void              MarkDirty();
 
 private:
     inline static std::uint64_t s_lastScriptGeneration = 0;
     const std::uint64_t         m_scriptGeneration     = ++s_lastScriptGeneration;
 
-    bool         m_bDirty                = false;
-    bool         m_bReadFailed           = false;
-    bool         m_bDeferredCreditsSet   = false;
-    std::int64_t m_iDeferredCreditsDelta = 0;
-    bool         m_bDeferredLangSet      = false;
-    bool         m_bDeferredAdminSet     = false;
-    float        m_fLastSaveTime         = 0;
+    bool            m_bDirty      = false;
+    bool            m_bReadFailed = false;
+    PendingMergeOps m_deferredOps{};
+    float           m_fLastSaveTime = 0;
 };

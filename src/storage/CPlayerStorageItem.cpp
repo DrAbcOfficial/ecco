@@ -62,6 +62,179 @@ int CPlayerStorageItem::ClampCredits(std::int64_t credits)
     return static_cast<int>(std::clamp<std::int64_t>(credits, kMinCredits, kMaxCredits));
 }
 
+void CPlayerStorageItem::CreditTransform::Reset()
+{
+    lo       = kMinCredits;
+    hi       = kMaxCredits;
+    shift    = 0;
+    modified = false;
+}
+
+void CPlayerStorageItem::CreditTransform::ComposeSet(int value)
+{
+    const int clamped = ClampCredits(value);
+    lo                = clamped;
+    hi                = clamped;
+    shift             = 0;
+    modified          = true;
+}
+
+void CPlayerStorageItem::CreditTransform::ComposeAdd(std::int64_t delta)
+{
+    const int nextLo = ClampCredits(static_cast<std::int64_t>(lo) + delta);
+    const int nextHi = ClampCredits(static_cast<std::int64_t>(hi) + delta);
+    lo               = nextLo;
+    hi               = nextHi;
+    if (lo == hi)
+        shift = 0;
+    else
+        shift = SaturatingAddInt64(shift, delta);
+    modified = true;
+}
+
+void CPlayerStorageItem::CreditTransform::Compose(const CreditTransform& next)
+{
+    if (!next.modified)
+        return;
+    if (!modified)
+    {
+        *this = next;
+        return;
+    }
+    if (next.lo == next.hi)
+    {
+        lo       = next.lo;
+        hi       = next.hi;
+        shift    = 0;
+        modified = true;
+        return;
+    }
+    const std::int64_t shiftedLo = SaturatingAddInt64(static_cast<std::int64_t>(lo), next.shift);
+    const std::int64_t shiftedHi = SaturatingAddInt64(static_cast<std::int64_t>(hi), next.shift);
+    lo                           = static_cast<int>(std::clamp<std::int64_t>(shiftedLo, next.lo, next.hi));
+    hi                           = static_cast<int>(std::clamp<std::int64_t>(shiftedHi, next.lo, next.hi));
+    if (lo == hi)
+        shift = 0;
+    else
+        shift = SaturatingAddInt64(shift, next.shift);
+    modified = true;
+}
+
+int CPlayerStorageItem::CreditTransform::Apply(int baseCredits) const
+{
+    const int clampedBase = ClampCredits(baseCredits);
+    if (!modified)
+        return clampedBase;
+    if (lo == hi)
+        return lo;
+    const std::int64_t shifted = SaturatingAddInt64(static_cast<std::int64_t>(clampedBase), shift);
+    return static_cast<int>(std::clamp<std::int64_t>(shifted, lo, hi));
+}
+
+void CPlayerStorageItem::PendingMergeOps::Compose(const PendingMergeOps& next)
+{
+    credits.Compose(next.credits);
+    if (next.hasLangSet)
+    {
+        hasLangSet = true;
+        memcpy(lang, next.lang, sizeof(lang));
+    }
+    if (next.hasAdminSet)
+    {
+        hasAdminSet = true;
+        adminLevel  = next.adminLevel;
+    }
+    if (next.hasFlagOverrides)
+    {
+        hasFlagOverrides       = true;
+        flagDeleteOnDisconnect = next.flagDeleteOnDisconnect;
+        flagDeleteOnSeriesEnd  = next.flagDeleteOnSeriesEnd;
+    }
+}
+
+std::string CPlayerStorageItem::BuildStoragePath(const std::string& steamId)
+{
+    char safeSteamId[sizeof(save_data_t::SteamId)]{};
+    strncpy(safeSteamId, steamId.c_str(), sizeof(safeSteamId) - 1);
+    safeSteamId[sizeof(safeSteamId) - 1] = '\0';
+
+    std::filesystem::path storagePath(GetGameDir());
+    storagePath /= "addons/ecco/";
+    storagePath /= GetEccoConfig()->Path.Data;
+    storagePath /= safeSteamId;
+    return storagePath.string();
+}
+
+void CPlayerStorageItem::ApplyDeferredOpsToRecord(save_data_t& record, const PendingMergeOps& ops)
+{
+    const bool shouldResetScore =
+        ((record.Flags & static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_SERIES_END)) != 0 && !ops.entryIsSeriesMap) ||
+        ((record.Flags & static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT)) != 0);
+    if (shouldResetScore)
+    {
+        record.Credits = ClampCredits(ops.startScore);
+        if (!ops.entryIsSeriesMap)
+            record.Flags &= ~static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_SERIES_END);
+        record.Flags &= ~static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT);
+    }
+
+    if (ops.credits.HasChanges())
+        record.Credits = ops.credits.Apply(record.Credits);
+    else
+        record.Credits = ClampCredits(record.Credits);
+
+    if (ops.hasLangSet)
+    {
+        memcpy(record.Lang, ops.lang, sizeof(record.Lang));
+        record.Lang[sizeof(record.Lang) - 1] = '\0';
+    }
+    if (ops.hasAdminSet)
+    {
+        record.Admin = ops.adminLevel;
+    }
+    if (ops.hasFlagOverrides)
+    {
+        if (ops.flagDeleteOnDisconnect)
+            record.Flags |= static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT);
+        else
+            record.Flags &= ~static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT);
+
+        if (ops.flagDeleteOnSeriesEnd)
+            record.Flags |= static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_SERIES_END);
+        else
+            record.Flags &= ~static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_SERIES_END);
+    }
+}
+
+CPlayerStorageItem::MergeFlushResult CPlayerStorageItem::TryMergeAndSaveAtomically(const PendingMergeOps& pending, PendingSaveSnapshot* outFallbackSnapshot)
+{
+    save_data_t      record{};
+    const ReadResult readRes = ReadDataFromPath(pending.path, pending.steamId, record);
+    if (readRes == ReadResult::IoError)
+        return MergeFlushResult::RetryReadLater;
+
+    if (readRes != ReadResult::Ok)
+    {
+        record = save_data_t{};
+        strncpy(record.SteamId, pending.steamId.c_str(), sizeof(record.SteamId) - 1);
+        record.SteamId[sizeof(record.SteamId) - 1] = '\0';
+        record.Credits                             = ClampCredits(pending.startScore);
+        record.Admin                               = static_cast<short>(ADMIN_LEVEL::NONE);
+        record.Flags                               = static_cast<unsigned long long>(STORAGE_FLAGS::NONE);
+    }
+
+    ApplyDeferredOpsToRecord(record, pending);
+    if (WriteSaveDataAtomically(pending.path, record))
+        return MergeFlushResult::Saved;
+
+    if (outFallbackSnapshot)
+    {
+        outFallbackSnapshot->path = pending.path;
+        outFallbackSnapshot->data = record;
+    }
+    return MergeFlushResult::MergedWriteFailed;
+}
+
 bool CPlayerStorageItem::WriteSaveDataAtomically(const std::string& path, const save_data_t& data)
 {
     if (path.empty())
@@ -164,24 +337,28 @@ void CPlayerStorageItem::ApplyPostLoadResetIfNeeded(int startScore)
     }
 }
 
-CPlayerStorageItem::CPlayerStorageItem(edict_t* pent, const PendingSaveSnapshot* pendingSnapshot) : m_iScore(0), m_pPlayer(pent)
+CPlayerStorageItem::CPlayerStorageItem(edict_t* pent, const PendingSaveSnapshot* pendingSnapshot, const PendingMergeOps* pendingMerge) : m_iScore(0), m_pPlayer(pent)
 {
     if (!pent)
         return;
+    extern bool       g_bIsSeriesMap;
     const std::string steamId    = GetPlayerSteamId(pent);
     const int         startScore = ClampCredits(GetEccoConfig()->PlayerStartScore);
     ResetToDefaultState(steamId, startScore);
 
-    std::filesystem::path storagePath(GetGameDir());
-    storagePath /= "addons/ecco/";
-    storagePath /= GetEccoConfig()->Path.Data;
-    if (!std::filesystem::exists(storagePath))
+    m_szStoragePath                        = BuildStoragePath(steamId);
+    const std::filesystem::path storageDir = std::filesystem::path(m_szStoragePath).parent_path();
+    if (!storageDir.empty() && !std::filesystem::exists(storageDir))
     {
         std::error_code ec;
-        std::filesystem::create_directories(storagePath, ec);
+        std::filesystem::create_directories(storageDir, ec);
     }
-    storagePath /= m_saveData.SteamId;
-    m_szStoragePath = storagePath.string();
+
+    m_deferredOps                  = PendingMergeOps{};
+    m_deferredOps.path             = m_szStoragePath;
+    m_deferredOps.steamId          = m_saveData.SteamId;
+    m_deferredOps.startScore       = startScore;
+    m_deferredOps.entryIsSeriesMap = g_bIsSeriesMap;
 
     if (pendingSnapshot)
     {
@@ -202,7 +379,15 @@ CPlayerStorageItem::CPlayerStorageItem(edict_t* pent, const PendingSaveSnapshot*
     const ReadResult readResult = ReadData();
     if (readResult == ReadResult::Ok)
     {
-        ApplyPostLoadResetIfNeeded(startScore);
+        if (pendingMerge)
+        {
+            ApplyDeferredOpsToRecord(m_saveData, *pendingMerge);
+            m_bDirty = true;
+        }
+        else
+        {
+            ApplyPostLoadResetIfNeeded(startScore);
+        }
         FlagSelf();
         // 更新后的标志需要保存
         SaveData();
@@ -213,11 +398,26 @@ CPlayerStorageItem::CPlayerStorageItem(edict_t* pent, const PendingSaveSnapshot*
         ResetToDefaultState(steamId, startScore);
         m_bReadFailed = true;
         m_bDirty      = false;
+        if (pendingMerge)
+        {
+            m_deferredOps      = *pendingMerge;
+            m_deferredOps.path = m_szStoragePath;
+            // 在内存中先反映已有待合并操作对默认基线的影响，确保在线读取方法返回合理值。
+            if (m_deferredOps.credits.HasChanges())
+                m_saveData.Credits = m_deferredOps.credits.Apply(m_saveData.Credits);
+            if (m_deferredOps.hasLangSet)
+                memcpy(m_saveData.Lang, m_deferredOps.lang, sizeof(m_saveData.Lang));
+            if (m_deferredOps.hasAdminSet)
+                m_saveData.Admin = m_deferredOps.adminLevel;
+            m_bDirty = m_deferredOps.HasAnyChange();
+        }
     }
     else
     {
         // 文件不存在或内容校验损坏：使用默认新玩家状态并落盘。
         ResetToDefaultState(steamId, startScore);
+        if (pendingMerge)
+            ApplyDeferredOpsToRecord(m_saveData, *pendingMerge);
         FlagSelf();
         SaveData();
     }
@@ -240,20 +440,19 @@ const char* CPlayerStorageItem::GetName() const
 
 void CPlayerStorageItem::ApplyCredits(int targetCredits, bool isAbsoluteSet, std::int64_t delta)
 {
-    int clampedTarget = ClampCredits(targetCredits);
+    const int expectedBeforeHook = ClampCredits(targetCredits);
+    int       clampedTarget      = expectedBeforeHook;
     Call_OnPlayerCreditsChanged(this, m_saveData.Credits, clampedTarget);
     const int finalCredits = ClampCredits(clampedTarget);
     if (m_bReadFailed)
     {
-        if (isAbsoluteSet)
+        if (isAbsoluteSet || finalCredits != expectedBeforeHook)
         {
-            m_bDeferredCreditsSet   = true;
-            m_iDeferredCreditsDelta = 0;
+            m_deferredOps.credits.ComposeSet(finalCredits);
         }
-        else if (!m_bDeferredCreditsSet)
+        else
         {
-            const std::int64_t effectiveDelta = static_cast<std::int64_t>(finalCredits) - static_cast<std::int64_t>(m_saveData.Credits);
-            m_iDeferredCreditsDelta           = SaturatingAddInt64(m_iDeferredCreditsDelta, (clampedTarget == ClampCredits(targetCredits)) ? delta : effectiveDelta);
+            m_deferredOps.credits.ComposeAdd(delta);
         }
     }
     m_saveData.Credits = finalCredits;
@@ -276,64 +475,47 @@ bool CPlayerStorageItem::TryResolvePendingRead()
     if (!m_bReadFailed)
         return true;
 
-    const save_data_t localChanges = m_saveData;
-    const ReadResult  readResult   = ReadData();
+    const save_data_t     localChanges = m_saveData;
+    const PendingMergeOps pendingOps   = m_deferredOps;
+    const ReadResult      readResult   = ReadData();
     if (readResult == ReadResult::IoError)
     {
         m_saveData = localChanges;
         return false;
     }
 
-    const int startScore = ClampCredits(GetEccoConfig()->PlayerStartScore);
     if (readResult == ReadResult::Ok)
     {
-        const bool         deferredCreditsSet   = m_bDeferredCreditsSet;
-        const std::int64_t deferredCreditsDelta = m_iDeferredCreditsDelta;
-        const bool         deferredLangSet      = m_bDeferredLangSet;
-        const bool         deferredAdminSet     = m_bDeferredAdminSet;
+        m_bReadFailed = false;
+        m_deferredOps.credits.Reset();
+        m_deferredOps.hasLangSet       = false;
+        m_deferredOps.hasAdminSet      = false;
+        m_deferredOps.hasFlagOverrides = false;
+        m_bDirty                       = pendingOps.HasAnyChange();
 
-        m_bReadFailed           = false;
-        m_bDeferredCreditsSet   = false;
-        m_iDeferredCreditsDelta = 0;
-        m_bDeferredLangSet      = false;
-        m_bDeferredAdminSet     = false;
-        m_bDirty                = false;
-
-        ApplyPostLoadResetIfNeeded(startScore);
-        if (deferredCreditsSet)
-        {
-            m_saveData.Credits = ClampCredits(localChanges.Credits);
-            m_bDirty           = true;
-        }
-        else if (deferredCreditsDelta != 0)
-        {
-            m_saveData.Credits = ClampCredits(static_cast<std::int64_t>(m_saveData.Credits) + deferredCreditsDelta);
-            m_bDirty           = true;
-        }
-        if (deferredLangSet)
-        {
-            memcpy(m_saveData.Lang, localChanges.Lang, sizeof(m_saveData.Lang));
-            m_bDirty = true;
-        }
-        if (deferredAdminSet)
-        {
-            m_saveData.Admin = localChanges.Admin;
-            m_bDirty         = true;
-        }
+        ApplyDeferredOpsToRecord(m_saveData, pendingOps);
         FlagSelf();
         return true;
     }
 
     // 文件在重试时确认不存在或已损坏：保留当前内存状态并解除读错误阻塞。
-    m_saveData              = localChanges;
-    m_bReadFailed           = false;
-    m_bDeferredCreditsSet   = false;
-    m_iDeferredCreditsDelta = 0;
-    m_bDeferredLangSet      = false;
-    m_bDeferredAdminSet     = false;
-    m_bDirty                = true;
+    m_saveData    = localChanges;
+    m_bReadFailed = false;
+    m_deferredOps.credits.Reset();
+    m_deferredOps.hasLangSet       = false;
+    m_deferredOps.hasAdminSet      = false;
+    m_deferredOps.hasFlagOverrides = false;
+    m_bDirty                       = true;
     FlagSelf();
     return true;
+}
+
+CPlayerStorageItem::PendingMergeOps CPlayerStorageItem::CapturePendingMergeOps() const
+{
+    PendingMergeOps ops = m_deferredOps;
+    ops.path            = m_szStoragePath;
+    ops.steamId         = m_saveData.SteamId;
+    return ops;
 }
 
 bool CPlayerStorageItem::TrySaveData()
@@ -416,8 +598,6 @@ void CPlayerStorageItem::CleanLastCredits()
 
 void CPlayerStorageItem::FlagSelf()
 {
-    if (m_bReadFailed)
-        return;
     const int saveSet            = GetEccoConfig()->StorePlayerScore;
     bool      deleteOnDisconnect = false;
     bool      deleteOnSeriesEnd  = false;
@@ -435,6 +615,13 @@ void CPlayerStorageItem::FlagSelf()
             // 如果系列图正常切换，ServerDeactivate 会保存 g_bIsSeriesMap 状态，下次进入时不会重置
             deleteOnSeriesEnd = true;
         }
+    }
+    if (m_bReadFailed)
+    {
+        m_deferredOps.hasFlagOverrides       = true;
+        m_deferredOps.flagDeleteOnDisconnect = deleteOnDisconnect;
+        m_deferredOps.flagDeleteOnSeriesEnd  = deleteOnSeriesEnd;
+        return;
     }
     SetFlags(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT, deleteOnDisconnect);
     SetFlags(STORAGE_FLAGS::DELETE_WHEN_SERIES_END, deleteOnSeriesEnd);
@@ -456,11 +643,18 @@ void CPlayerStorageItem::SetLang(const char* lang)
         strncpy(nextLang, target, sizeof(nextLang) - 1);
         nextLang[sizeof(nextLang) - 1] = '\0';
     }
+    if (m_bReadFailed)
+    {
+        // 读档尚未恢复时，磁盘真实语言未知；即使与内存临时值相同，也必须记录这次显式赋值。
+        memcpy(m_saveData.Lang, nextLang, sizeof(m_saveData.Lang));
+        m_deferredOps.hasLangSet = true;
+        memcpy(m_deferredOps.lang, nextLang, sizeof(m_deferredOps.lang));
+        MarkDirty();
+        return;
+    }
     if (strncmp(m_saveData.Lang, nextLang, sizeof(m_saveData.Lang)) == 0)
         return;
     memcpy(m_saveData.Lang, nextLang, sizeof(m_saveData.Lang));
-    if (m_bReadFailed)
-        m_bDeferredLangSet = true;
     MarkDirty();
 }
 
@@ -476,11 +670,18 @@ void CPlayerStorageItem::SetAdminLevel(ADMIN_LEVEL level)
         clamped = static_cast<short>(ADMIN_LEVEL::NONE);
     else if (clamped > static_cast<short>(ADMIN_LEVEL::OWNER))
         clamped = static_cast<short>(ADMIN_LEVEL::OWNER);
+    if (m_bReadFailed)
+    {
+        // 读档尚未恢复时，磁盘真实权限可能是 OWNER；撤权设为 NONE 即使与临时值相同也必须记录。
+        m_saveData.Admin          = clamped;
+        m_deferredOps.hasAdminSet = true;
+        m_deferredOps.adminLevel  = clamped;
+        MarkDirty();
+        return;
+    }
     if (m_saveData.Admin == clamped)
         return;
     m_saveData.Admin = clamped;
-    if (m_bReadFailed)
-        m_bDeferredAdminSet = true;
     MarkDirty();
 }
 
@@ -489,15 +690,15 @@ edict_t* CPlayerStorageItem::GetPlayer() const
     return m_pPlayer;
 }
 
-CPlayerStorageItem::ReadResult CPlayerStorageItem::ReadData()
+CPlayerStorageItem::ReadResult CPlayerStorageItem::ReadDataFromPath(const std::string& path, const std::string& fallbackSteamId, save_data_t& outData)
 {
     std::error_code statusEc;
-    const auto      status = std::filesystem::status(m_szStoragePath, statusEc);
+    const auto      status = std::filesystem::status(path, statusEc);
     if (statusEc)
     {
         if (statusEc == std::errc::no_such_file_or_directory)
             return ReadResult::NotFound;
-        LOG_ERROR(PLID, "Failed to stat player storage '%s': %s", m_szStoragePath.c_str(), statusEc.message().c_str());
+        LOG_ERROR(PLID, "Failed to stat player storage '%s': %s", path.c_str(), statusEc.message().c_str());
         return ReadResult::IoError;
     }
     if (!std::filesystem::exists(status))
@@ -506,17 +707,17 @@ CPlayerStorageItem::ReadResult CPlayerStorageItem::ReadData()
     }
     if (std::filesystem::is_directory(status))
     {
-        LOG_ERROR(PLID, "Player storage path '%s' is a directory, cannot read", m_szStoragePath.c_str());
+        LOG_ERROR(PLID, "Player storage path '%s' is a directory, cannot read", path.c_str());
         return ReadResult::IoError;
     }
 
     errno = 0;
-    ScopedFileRead file(m_szStoragePath);
+    ScopedFileRead file(path);
     if (!file.is_open())
     {
         if (errno == ENOENT)
             return ReadResult::NotFound;
-        LOG_ERROR(PLID, "Failed to open player storage '%s' for reading: %s", m_szStoragePath.c_str(), std::strerror(errno));
+        LOG_ERROR(PLID, "Failed to open player storage '%s' for reading: %s", path.c_str(), std::strerror(errno));
         return ReadResult::IoError;
     }
 
@@ -524,56 +725,61 @@ CPlayerStorageItem::ReadResult CPlayerStorageItem::ReadData()
     file.get().read(reinterpret_cast<char*>(&loaded), sizeof(loaded));
     if (file.get().bad())
     {
-        LOG_ERROR(PLID, "I/O error while reading player storage '%s'", m_szStoragePath.c_str());
+        LOG_ERROR(PLID, "I/O error while reading player storage '%s'", path.c_str());
         return ReadResult::IoError;
     }
     if (file.gcount() != static_cast<std::streamsize>(sizeof(loaded)) || file.get().fail())
     {
-        LOG_ERROR(PLID, "Corrupted player storage '%s': unexpected record size", m_szStoragePath.c_str());
+        LOG_ERROR(PLID, "Corrupted player storage '%s': unexpected record size", path.c_str());
         return ReadResult::Corrupted;
     }
 
     const int nextByte = file.get().peek();
     if (file.get().bad())
     {
-        LOG_ERROR(PLID, "I/O error while checking trailing bytes of player storage '%s'", m_szStoragePath.c_str());
+        LOG_ERROR(PLID, "I/O error while checking trailing bytes of player storage '%s'", path.c_str());
         return ReadResult::IoError;
     }
     if (nextByte != std::ifstream::traits_type::eof())
     {
-        LOG_ERROR(PLID, "Corrupted player storage '%s': trailing bytes after record", m_szStoragePath.c_str());
+        LOG_ERROR(PLID, "Corrupted player storage '%s': trailing bytes after record", path.c_str());
         return ReadResult::Corrupted;
     }
 
     if (!HasNullTerminator(loaded.SteamId, sizeof(loaded.SteamId)) ||
         !HasNullTerminator(loaded.Lang, sizeof(loaded.Lang)))
     {
-        LOG_ERROR(PLID, "Corrupted player storage '%s': unterminated string field", m_szStoragePath.c_str());
+        LOG_ERROR(PLID, "Corrupted player storage '%s': unterminated string field", path.c_str());
         return ReadResult::Corrupted;
     }
 
     if (loaded.Admin < static_cast<short>(ADMIN_LEVEL::NONE) ||
         loaded.Admin > static_cast<short>(ADMIN_LEVEL::OWNER))
     {
-        LOG_ERROR(PLID, "Corrupted player storage '%s': admin level %d out of range", m_szStoragePath.c_str(), loaded.Admin);
+        LOG_ERROR(PLID, "Corrupted player storage '%s': admin level %d out of range", path.c_str(), loaded.Admin);
         return ReadResult::Corrupted;
     }
 
     if ((loaded.Flags & ~kKnownStorageFlagsMask) != 0)
     {
-        LOG_ERROR(PLID, "Corrupted player storage '%s': invalid storage flags 0x%llx", m_szStoragePath.c_str(), loaded.Flags);
+        LOG_ERROR(PLID, "Corrupted player storage '%s': invalid storage flags 0x%llx", path.c_str(), loaded.Flags);
         return ReadResult::Corrupted;
     }
 
     if (loaded.SteamId[0] == '\0')
     {
-        strncpy(loaded.SteamId, m_saveData.SteamId, sizeof(loaded.SteamId) - 1);
+        strncpy(loaded.SteamId, fallbackSteamId.c_str(), sizeof(loaded.SteamId) - 1);
         loaded.SteamId[sizeof(loaded.SteamId) - 1] = '\0';
     }
 
     loaded.Credits = ClampCredits(loaded.Credits);
-    m_saveData     = loaded;
+    outData        = loaded;
     return ReadResult::Ok;
+}
+
+CPlayerStorageItem::ReadResult CPlayerStorageItem::ReadData()
+{
+    return ReadDataFromPath(m_szStoragePath, m_saveData.SteamId, m_saveData);
 }
 
 void CPlayerStorageItem::FlushData()

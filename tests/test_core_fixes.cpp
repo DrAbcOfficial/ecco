@@ -743,6 +743,287 @@ void TestIssue11CorruptedSaveValidation(const std::filesystem::path& storeDir)
             StorageClientDisconnectHandle(player);
         }
     }
+
+    // Helper for locking an existing save file to trigger read I/O failure cleanly on Windows and non-root POSIX.
+    struct ScopedReadBlocker
+    {
+        std::filesystem::path path;
+        bool                  active = false;
+#ifdef _WIN32
+        HANDLE handle = INVALID_HANDLE_VALUE;
+#endif
+        explicit ScopedReadBlocker(const std::filesystem::path& p) : path(p)
+        {
+#ifdef _WIN32
+            handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            Check(handle != INVALID_HANDLE_VALUE, "acquire exclusive lock for read I/O test");
+            active = true;
+#else
+            if (geteuid() != 0)
+            {
+                Check(::chmod(path.c_str(), 0000) == 0, "chmod 0000 for read I/O test");
+                active = true;
+            }
+#endif
+        }
+        void Release()
+        {
+            if (!active)
+                return;
+#ifdef _WIN32
+            if (handle != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(handle);
+                handle = INVALID_HANDLE_VALUE;
+            }
+#else
+            Check(::chmod(path.c_str(), 0644) == 0, "restore file mode after read I/O test");
+#endif
+            active = false;
+        }
+        ~ScopedReadBlocker() { Release(); }
+    };
+
+    // 7. Revoking OWNER -> NONE (and explicit lang override) while read is pending must NOT be dropped
+    //    even though temporary in-memory admin is already NONE.
+    {
+        const std::string           steamId  = "STEAM_0_1_1107";
+        const std::filesystem::path savePath = storeDir / steamId;
+        RawSaveData                 original{};
+        std::strncpy(original.SteamId, steamId.c_str(), sizeof(original.SteamId) - 1);
+        original.Credits = 7000;
+        std::strncpy(original.Lang, "schinese", sizeof(original.Lang) - 1);
+        original.Admin = static_cast<short>(ADMIN_LEVEL::OWNER);
+        original.Flags = 0;
+        WriteRawBytes(savePath, &original, sizeof(original));
+
+        ScopedReadBlocker blocker(savePath);
+        if (blocker.active)
+        {
+            edict_t* player = SetupPlayer(8, "RevokeDuringLock", steamId);
+            StorageClientPutinServerHandle(player);
+            auto* item = GetPlayerStorageItem(player);
+            Check(item != nullptr && item->HasPendingReadError(), "issue11-7 read blocked");
+            Check(item->GetAdminLevel() == ADMIN_LEVEL::NONE, "issue11-7 temp in-memory admin starts NONE");
+
+            // Explicit revocation to NONE + explicit language change to english while locked.
+            item->SetAdminLevel(ADMIN_LEVEL::NONE);
+            item->SetLang("english");
+            Check(item->HasPendingMergeChanges(), "issue11-7 explicit revocation recorded despite matching temp NONE");
+
+            blocker.Release();
+            StorageFlushAllDirty();
+            Check(!item->HasPendingReadError(), "issue11-7 recovered after unlock");
+            Check(item->GetCredits() == 7000, "issue11-7 preserved original credits 7000");
+            Check(item->GetAdminLevel() == ADMIN_LEVEL::NONE, "issue11-7 revoked OWNER stays NONE after recovery");
+            Check(std::strcmp(item->GetLang(), "english") == 0, "issue11-7 explicit lang english overrides schinese");
+
+            // Verify persisted on disk after disconnect and reload.
+            StorageClientDisconnectHandle(player);
+            StorageClientPutinServerHandle(player);
+            auto* reloaded = GetPlayerStorageItem(player);
+            Check(reloaded != nullptr && reloaded->GetAdminLevel() == ADMIN_LEVEL::NONE && reloaded->GetCredits() == 7000,
+                  "issue11-7 revoked admin persisted on disk");
+            StorageClientDisconnectHandle(player);
+        }
+    }
+
+    // 8. Disconnect and map-end before read recovery must preserve pending merge ops (and compose across reconnect).
+    {
+        // 8a: Disconnect before unlock -> unlock -> periodic flush merges into original save
+        const std::string           steamIdA  = "STEAM_0_1_1108A";
+        const std::filesystem::path savePathA = storeDir / steamIdA;
+        RawSaveData                 origA{};
+        std::strncpy(origA.SteamId, steamIdA.c_str(), sizeof(origA.SteamId) - 1);
+        origA.Credits = 5000;
+        std::strncpy(origA.Lang, "schinese", sizeof(origA.Lang) - 1);
+        origA.Admin = static_cast<short>(ADMIN_LEVEL::OWNER);
+        origA.Flags = 0;
+        WriteRawBytes(savePathA, &origA, sizeof(origA));
+
+        ScopedReadBlocker blockerA(savePathA);
+        if (blockerA.active)
+        {
+            edict_t* player = SetupPlayer(8, "DiscPendingMerge", steamIdA);
+            StorageClientPutinServerHandle(player);
+            auto* item = GetPlayerStorageItem(player);
+            Check(item != nullptr && item->HasPendingReadError(), "issue11-8a read blocked");
+
+            item->AddCredits(250);
+            item->SetAdminLevel(ADMIN_LEVEL::NONE);
+            StorageClientDisconnectHandle(player);
+            Check(GetPlayerStorageItem(player) == nullptr, "issue11-8a online item freed");
+            Check(StoragePendingSaveCount() == 1, "issue11-8a pending merge ops queued across disconnect");
+
+            // Unlock and flush while player is offline -> merges into original save (5000 + 250 = 5250, NONE).
+            blockerA.Release();
+            StorageFlushAllDirty();
+            Check(StoragePendingSaveCount() == 0, "issue11-8a pending merge flushed cleanly once unlocked");
+
+            StorageClientPutinServerHandle(player);
+            auto* reloaded = GetPlayerStorageItem(player);
+            Check(reloaded != nullptr && reloaded->GetCredits() == 5250 && reloaded->GetAdminLevel() == ADMIN_LEVEL::NONE,
+                  "issue11-8a reconnect loads merged credits 5250 and revoked admin");
+            StorageClientDisconnectHandle(player);
+        }
+
+        // 8b: Map end while locked -> reconnect while still locked -> additional op -> unlock -> merged result
+        const std::string           steamIdB  = "STEAM_0_1_1108B";
+        const std::filesystem::path savePathB = storeDir / steamIdB;
+        RawSaveData                 origB{};
+        std::strncpy(origB.SteamId, steamIdB.c_str(), sizeof(origB.SteamId) - 1);
+        origB.Credits = 5000;
+        std::strncpy(origB.Lang, "english", sizeof(origB.Lang) - 1);
+        origB.Admin = static_cast<short>(ADMIN_LEVEL::ADMIN);
+        origB.Flags = 0;
+        WriteRawBytes(savePathB, &origB, sizeof(origB));
+
+        ScopedReadBlocker blockerB(savePathB);
+        if (blockerB.active)
+        {
+            edict_t* player = SetupPlayer(8, "MapEndPendingMerge", steamIdB);
+            StorageClientPutinServerHandle(player);
+            auto* item = GetPlayerStorageItem(player);
+            Check(item != nullptr && item->HasPendingReadError(), "issue11-8b read blocked");
+
+            item->AddCredits(250);
+            StorageMapEndHandle();
+            Check(StoragePendingSaveCount() == 1, "issue11-8b map end kept pending merge ops");
+
+            // Reconnect before unlock -> inherits pending ops, adds +100 more.
+            StorageClientPutinServerHandle(player);
+            auto* reconnected = GetPlayerStorageItem(player);
+            Check(reconnected != nullptr && reconnected->HasPendingReadError(), "issue11-8b still blocked on reconnect");
+            reconnected->AddCredits(100);
+
+            blockerB.Release();
+            StorageFlushAllDirty();
+            Check(!reconnected->HasPendingReadError() && StoragePendingSaveCount() == 0, "issue11-8b recovered cleanly");
+            Check(reconnected->GetCredits() == 5350, "issue11-8b composed +250 and +100 onto original 5000 == 5350");
+            StorageClientDisconnectHandle(player);
+        }
+    }
+
+    // 9. Boundary-clamping round-trips during pending read (+10/-10 at +100M, -10/+10 at -100M, and mid-range)
+    {
+        struct BoundaryCase
+        {
+            const char* steamId;
+            int         initialCredits;
+            int         firstDelta;
+            int         secondDelta;
+            int         expectedCredits;
+            bool        splitAcrossDisconnect;
+        };
+        const BoundaryCase cases[] = {
+            {"STEAM_0_1_1109A", 100000000, +10, -10, 99999990, false},
+            {"STEAM_0_1_1109B", -100000000, -10, +10, -99999990, false},
+            {"STEAM_0_1_1109C", 50000000, +10, -10, 50000000, false},
+            {"STEAM_0_1_1109D", 100000000, +10, -10, 99999990, true},
+            {"STEAM_0_1_1109E", -100000000, -10, +10, -99999990, true},
+        };
+
+        for (const auto& tc : cases)
+        {
+            const std::filesystem::path savePath = storeDir / tc.steamId;
+            RawSaveData                 orig{};
+            std::strncpy(orig.SteamId, tc.steamId, sizeof(orig.SteamId) - 1);
+            orig.Credits = tc.initialCredits;
+            std::strncpy(orig.Lang, "english", sizeof(orig.Lang) - 1);
+            orig.Admin = static_cast<short>(ADMIN_LEVEL::NONE);
+            orig.Flags = 0;
+            WriteRawBytes(savePath, &orig, sizeof(orig));
+
+            ScopedReadBlocker blocker(savePath);
+            if (!blocker.active)
+                continue;
+
+            edict_t* player = SetupPlayer(8, "ClampRoundTrip", tc.steamId);
+            StorageClientPutinServerHandle(player);
+            auto* item = GetPlayerStorageItem(player);
+            Check(item != nullptr && item->HasPendingReadError(), "issue11-9 read blocked");
+
+            item->AddCredits(tc.firstDelta);
+            if (tc.splitAcrossDisconnect)
+            {
+                StorageClientDisconnectHandle(player);
+                StorageClientPutinServerHandle(player);
+                item = GetPlayerStorageItem(player);
+                Check(item != nullptr && item->HasPendingReadError(), "issue11-9 still blocked after reconnect");
+            }
+            item->AddCredits(tc.secondDelta);
+
+            blocker.Release();
+            StorageFlushAllDirty();
+            Check(!item->HasPendingReadError(), "issue11-9 recovered after unlock");
+            Check(item->GetCredits() == tc.expectedCredits, "issue11-9 sequential per-op clamping preserved across deferred merge");
+            StorageClientDisconnectHandle(player);
+        }
+    }
+
+    // 10. Switching Path.Data while an offline snapshot is queued yields identical reconnect semantics
+    //     regardless of whether the old directory is writable or still blocked at reconnect time.
+    {
+        const std::string           savedDataDir = GetEccoConfig()->Path.Data;
+        const std::filesystem::path altStoreDir  = storeDir.parent_path() / "store_alt";
+        std::error_code             ec;
+        std::filesystem::remove_all(altStoreDir, ec);
+        std::filesystem::create_directories(altStoreDir, ec);
+
+        for (int oldWritableOnReconnect = 0; oldWritableOnReconnect < 2; ++oldWritableOnReconnect)
+        {
+            const std::string           steamId     = oldWritableOnReconnect ? "STEAM_0_1_1110W" : "STEAM_0_1_1110B";
+            const std::filesystem::path oldSavePath = storeDir / steamId;
+            const std::filesystem::path newSavePath = altStoreDir / steamId;
+            std::filesystem::remove_all(oldSavePath, ec);
+            std::filesystem::remove_all(newSavePath, ec);
+
+            GetEccoConfig()->Path.Data        = savedDataDir;
+            GetEccoConfig()->PlayerStartScore = 42;
+
+            edict_t* player = SetupPlayer(8, "PathSwitch", steamId);
+            StorageClientPutinServerHandle(player);
+            auto* item = GetPlayerStorageItem(player);
+            Check(item != nullptr, "issue11-10 created in old dir");
+
+            // Block old path and disconnect so an offline snapshot (8888) is queued for oldSavePath.
+            std::filesystem::remove(oldSavePath, ec);
+            std::filesystem::create_directory(oldSavePath, ec);
+            item->SetCredits(8888);
+            StorageClientDisconnectHandle(player);
+            Check(StoragePendingSaveCount() == 1, "issue11-10 old-dir snapshot queued");
+
+            if (oldWritableOnReconnect)
+            {
+                std::filesystem::remove_all(oldSavePath, ec);
+            }
+
+            // Switch Path.Data to store_alt and reconnect.
+            GetEccoConfig()->Path.Data = "store_alt";
+            StorageClientPutinServerHandle(player);
+            auto* reconnected = GetPlayerStorageItem(player);
+            Check(reconnected != nullptr && reconnected->GetCredits() == 42,
+                  "issue11-10 reconnect in new Path.Data never leaks old-dir snapshot regardless of old-dir writability");
+
+            // Unblock old dir if needed and flush -> old-dir snapshot flushes exclusively to oldSavePath.
+            std::filesystem::remove_all(oldSavePath, ec);
+            StorageFlushAllDirty();
+            Check(StoragePendingSaveCount() == 0, "issue11-10 old-dir snapshot flushed back to old dir");
+
+            RawSaveData oldOnDisk{};
+            {
+                std::ifstream in(oldSavePath, std::ios::binary);
+                Check(in.is_open(), "issue11-10 old-dir file written after recovery");
+                in.read(reinterpret_cast<char*>(&oldOnDisk), sizeof(oldOnDisk));
+                Check(in.gcount() == static_cast<std::streamsize>(sizeof(oldOnDisk)) && oldOnDisk.Credits == 8888,
+                      "issue11-10 old-dir file contains 8888");
+            }
+            StorageClientDisconnectHandle(player);
+        }
+
+        GetEccoConfig()->Path.Data = savedDataDir;
+        std::filesystem::remove_all(altStoreDir, ec);
+    }
 }
 
 // Issue #12: clamp credits to [-100000000, 100000000], prevent overflow, and verify ScoreToCredits paths

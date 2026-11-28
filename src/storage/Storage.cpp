@@ -9,8 +9,44 @@
 
 using namespace EccoMetaUtility;
 
-static std::unordered_map<std::string, CPlayerStorageItem*>                     s_mapPlayerStorage;
+static std::unordered_map<std::string, CPlayerStorageItem*> s_mapPlayerStorage;
+// 离线待重试快照与待合并变更均按所属完整存档路径索引，避免切换 Path.Data 后旧目录数据串入新目录。
 static std::unordered_map<std::string, CPlayerStorageItem::PendingSaveSnapshot> s_mapPendingSaves;
+static std::unordered_map<std::string, CPlayerStorageItem::PendingMergeOps>     s_mapPendingMerges;
+
+static void StashOfflineItemState(CPlayerStorageItem* item)
+{
+    if (!item)
+        return;
+    const std::string& path = item->GetStoragePath();
+    if (path.empty())
+        return;
+
+    if (item->HasPendingReadError())
+    {
+        if (item->HasPendingMergeChanges())
+        {
+            const auto ops = item->CapturePendingMergeOps();
+            auto       it  = s_mapPendingMerges.find(path);
+            if (it != s_mapPendingMerges.end())
+                it->second.Compose(ops);
+            else
+                s_mapPendingMerges.emplace(path, ops);
+        }
+        return;
+    }
+
+    if (item->IsDirty())
+    {
+        s_mapPendingSaves[path] = item->CaptureSaveSnapshot();
+        s_mapPendingMerges.erase(path);
+    }
+    else
+    {
+        s_mapPendingSaves.erase(path);
+        s_mapPendingMerges.erase(path);
+    }
+}
 
 void StorageMapEndHandle()
 {
@@ -21,16 +57,8 @@ void StorageMapEndHandle()
     StorageFlushAllDirty();
     for (auto& pair : s_mapPlayerStorage)
     {
-        auto* item = pair.second;
-        if (item->IsDirty() && !item->HasPendingReadError())
-        {
-            s_mapPendingSaves[pair.first] = item->CaptureSaveSnapshot();
-        }
-        else if (!item->HasPendingReadError())
-        {
-            s_mapPendingSaves.erase(pair.first);
-        }
-        delete item;
+        StashOfflineItemState(pair.second);
+        delete pair.second;
     }
     s_mapPlayerStorage.clear();
 }
@@ -60,15 +88,27 @@ void StorageClientPutinServerHandle(edict_t* pent)
     CPlayerStorageItem* pItem;
     if (s_mapPlayerStorage.find(steamid) == s_mapPlayerStorage.end())
     {
-        auto pendingIt = s_mapPendingSaves.find(steamid);
-        if (pendingIt != s_mapPendingSaves.end())
+        // 只匹配当前生效目录对应的离线待重试项；若 Path.Data 已切换，旧目录条目留在离线队列独立冲刷回旧目录，
+        // 确保无论旧目录此时是否可写，玩家在新目录重连时的行为完全一致。
+        const std::string currentPath = CPlayerStorageItem::BuildStoragePath(steamid);
+        auto              saveIt      = s_mapPendingSaves.find(currentPath);
+        auto              mergeIt     = s_mapPendingMerges.find(currentPath);
+
+        if (saveIt != s_mapPendingSaves.end())
         {
-            const auto snapshot = pendingIt->second;
-            s_mapPendingSaves.erase(pendingIt);
+            const auto snapshot = saveIt->second;
+            s_mapPendingSaves.erase(saveIt);
+            s_mapPendingMerges.erase(currentPath);
             if (CPlayerStorageItem::WriteSaveDataAtomically(snapshot.path, snapshot.data))
                 pItem = new CPlayerStorageItem(pent);
             else
-                pItem = new CPlayerStorageItem(pent, &snapshot);
+                pItem = new CPlayerStorageItem(pent, &snapshot, nullptr);
+        }
+        else if (mergeIt != s_mapPendingMerges.end())
+        {
+            const auto pendingOps = mergeIt->second;
+            s_mapPendingMerges.erase(mergeIt);
+            pItem = new CPlayerStorageItem(pent, nullptr, &pendingOps);
         }
         else
         {
@@ -92,14 +132,7 @@ void StorageClientDisconnectHandle(edict_t* pent)
         auto item = it->second;
         item->FlagSelf();
         item->FlushData();
-        if (item->IsDirty() && !item->HasPendingReadError())
-        {
-            s_mapPendingSaves[steamid] = item->CaptureSaveSnapshot();
-        }
-        else if (!item->HasPendingReadError())
-        {
-            s_mapPendingSaves.erase(steamid);
-        }
+        StashOfflineItemState(item);
         delete item;
         s_mapPlayerStorage.erase(it);
     }
@@ -125,7 +158,9 @@ void StorageFlushAllDirty()
         pair.second->FlushData();
         if (!pair.second->IsDirty() && !pair.second->HasPendingReadError())
         {
-            s_mapPendingSaves.erase(pair.first);
+            const std::string& path = pair.second->GetStoragePath();
+            s_mapPendingSaves.erase(path);
+            s_mapPendingMerges.erase(path);
         }
     }
     for (auto it = s_mapPendingSaves.begin(); it != s_mapPendingSaves.end();)
@@ -135,11 +170,29 @@ void StorageFlushAllDirty()
         else
             ++it;
     }
+    for (auto it = s_mapPendingMerges.begin(); it != s_mapPendingMerges.end();)
+    {
+        CPlayerStorageItem::PendingSaveSnapshot fallback{};
+        const auto                              res = CPlayerStorageItem::TryMergeAndSaveAtomically(it->second, &fallback);
+        if (res == CPlayerStorageItem::MergeFlushResult::Saved)
+        {
+            it = s_mapPendingMerges.erase(it);
+        }
+        else if (res == CPlayerStorageItem::MergeFlushResult::MergedWriteFailed)
+        {
+            s_mapPendingSaves[fallback.path] = fallback;
+            it                               = s_mapPendingMerges.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
 size_t StoragePendingSaveCount()
 {
-    return s_mapPendingSaves.size();
+    return s_mapPendingSaves.size() + s_mapPendingMerges.size();
 }
 
 void StorageServerActivateHandle()
