@@ -35,7 +35,7 @@
 #include "menu/MenuParser.h"
 #include "storage/Storage.h"
 
-#include "Scheduler.h"
+#include "timer/Scheduler.h"
 #include "timer/Timer.h"
 #include "hud/hud.h"
 #include "lang/lang.h"

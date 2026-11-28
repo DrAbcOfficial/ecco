@@ -71,7 +71,8 @@ ecco/
 │   │   ├── CPlayerStorageItem.h/cpp
 │   │   └── ScopedFile.h
 │   │
-│   ├── timer/               # 定时器系统
+│   ├── timer/               # 定时器与调度器系统
+│   │   ├── Scheduler.h/cpp  # 帧调度器 (原自 mmlib 内聚)
 │   │   └── Timer.h/cpp
 │   │
 │   ├── dllapi.cpp           # HL SDK 接口
@@ -87,7 +88,7 @@ ecco/
 ├── metamod/                 # Metamod 5:18 顶层子模块
 ├── asext/                   # ASExt 顶层子模块
 ├── thirdparty/              # 第三方依赖子模块
-│   ├── mmlib/               # Metamod 工具库 (Scheduler + Sven private_api)
+│   ├── mmlib/               # 仅 extensions/base 暂用的 Sven private_api（计划移除）
 │   ├── tcl/                 # Tcl 9.1 解释器源码
 │   └── tomlplusplus/        # TOML 解析库
 │

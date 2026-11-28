@@ -9,7 +9,7 @@ endif()
 foreach(_dep
     "metamod/cmake/Platform.cmake"
     "asext/cmake/SDK.cmake"
-    "thirdparty/mmlib/src/Scheduler.cpp"
+    "thirdparty/mmlib/include/sven/windows/private_api.h"
     "thirdparty/tomlplusplus/toml.hpp"
     "thirdparty/tcl/generic/tclPlatDecls.h"
 )
@@ -159,9 +159,10 @@ add_library(ecco SHARED
     src/storage/ScopedFile.h
     src/storage/Storage.cpp
     src/storage/Storage.h
+    src/timer/Scheduler.cpp
+    src/timer/Scheduler.h
     src/timer/Timer.cpp
     src/timer/Timer.h
-    thirdparty/mmlib/src/Scheduler.cpp
 )
 mmfg_configure_target(ecco)
 target_compile_features(ecco PRIVATE cxx_std_20)
@@ -169,7 +170,6 @@ target_include_directories(ecco PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty"
-    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/mmlib/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/tcl/generic"
 )
 target_link_libraries(ecco PRIVATE Metamod::SDK ${CMAKE_DL_LIBS})

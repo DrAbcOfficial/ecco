@@ -4,7 +4,7 @@
 
 #include "CHudNumber.h"
 
-#include "Scheduler.h"
+#include "timer/Scheduler.h"
 #include "meta_utility.h"
 
 #include "config/CConfig.h"
