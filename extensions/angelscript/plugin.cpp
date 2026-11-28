@@ -22,6 +22,12 @@ plugin_info_t* gpPlugin_info;			// master plugin info
 
 #define PLUGIN_VERSION __DATE__ "T" __TIME__
 
+ECCO_API bool EccoExtensionCanUnload(bool forced) {
+	if (forced)
+		g_bEccoAngelScriptActive = false;
+	return !s_bindingsPublished;
+}
+
 static void OnPlayerCreditsChanged(IPlayerStorageItem* player, int oldCredits, int &credits) {
     edict_t* plr = player->GetPlayer();
     if (!plr)
@@ -127,10 +133,4 @@ static CEccoPlugin s_EccoPluginInstance;
 
 ECCO_API IEccoPlugin* GetEccoPluginInstance() {
 	return &s_EccoPluginInstance;
-}
-
-ECCO_API bool EccoExtensionCanUnload(bool forced) {
-	if (forced)
-		g_bEccoAngelScriptActive = false;
-	return !s_bindingsPublished;
 }

@@ -155,11 +155,11 @@ void CEccoScriptSystem::Reset()
 // TCL命令处理器 - 公共逻辑提取
 int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* interp, int argc, const char* argv[])
 {
+    CScriptCmd*  cmd        = static_cast<CScriptCmd*>(clientData);
+    const size_t given_args = static_cast<size_t>(argc - 1);
     if (!s_acceptingCommands)
         return TCL_ERROR;
 
-    CScriptCmd*  cmd        = static_cast<CScriptCmd*>(clientData);
-    const size_t given_args = static_cast<size_t>(argc - 1);
     if (given_args < cmd->min_args || given_args > cmd->required_args.size())
     {
         Tcl_SetErrorCode(s_pTclinterp, "arguments count not match", nullptr);
@@ -276,9 +276,6 @@ void CEccoScriptSystem::ReregisterCommands()
 
 void CEccoScriptSystem::CreateCommand(const char* name, const char* symbol, const char* description, fnFunc callback, void* user_args)
 {
-    if (!s_acceptingCommands)
-        return;
-
     CScriptCmd* cmd  = new CScriptCmd();
     cmd->interface   = this;
     cmd->name        = name;
