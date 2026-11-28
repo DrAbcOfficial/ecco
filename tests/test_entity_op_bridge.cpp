@@ -137,6 +137,23 @@ struct MockSvenHost final : public goldsrcext::svencoop::ISvenCoopEntityOpExt
     }
 
     void EndRevive(edict_s*, float) noexcept override {}
+
+    bool        IsMonster(const edict_s*) const noexcept override { return false; }
+    int         Classify(const edict_s*) const noexcept override { return 0; }
+    bool        BodyTarget(const edict_s*, const float[3], float[3]) const noexcept override { return false; }
+    int         IRelationship(const edict_s*, const edict_s*, bool) const noexcept override { return 0; }
+    bool        FVisible(const edict_s*, const edict_s*, bool) const noexcept override { return false; }
+    bool        IsFacing(const edict_s*, const entvars_s*, float) const noexcept override { return false; }
+    int         GiveAmmo(edict_s*, int, const char*, int, bool) noexcept override { return -1; }
+    const char* GetMonsterFormattedName(const edict_s*) const noexcept override { return ""; }
+    edict_s*    GetMonsterEnemy(const edict_s*) const noexcept override { return nullptr; }
+    void        SetMonsterEnemy(edict_s*, edict_s*) noexcept override {}
+    float       GetMonsterFieldOfView(const edict_s*) const noexcept override { return 0.0f; }
+    void        SetMonsterFieldOfView(edict_s*, float) noexcept override {}
+    float       GetMonsterDistTooFar(const edict_s*) const noexcept override { return 0.0f; }
+    void        SetMonsterDistTooFar(edict_s*, float) noexcept override {}
+    float       GetMonsterDistLook(const edict_s*) const noexcept override { return 0.0f; }
+    void        SetMonsterDistLook(edict_s*, float) noexcept override {}
 };
 
 MockSvenHost* g_activeSvenHost = nullptr;

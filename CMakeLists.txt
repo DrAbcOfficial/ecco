@@ -51,8 +51,8 @@ else()
     endif()
 endif()
 
+include("${ASEXT_SOURCE_PATH}/cmake/GoldSrcExt.cmake")
 include("${METAMOD_SOURCE_PATH}/cmake/SDK.cmake")
-mmfg_goldsrcext_headers()
 add_subdirectory(metamod)
 add_subdirectory(asext)
 
