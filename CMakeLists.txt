@@ -9,7 +9,6 @@ endif()
 foreach(_dep
     "metamod/cmake/Platform.cmake"
     "asext/cmake/SDK.cmake"
-    "thirdparty/mmlib/include/sven/windows/private_api.h"
     "thirdparty/tomlplusplus/toml.hpp"
     "thirdparty/tcl/generic/tclPlatDecls.h"
 )
@@ -46,9 +45,39 @@ else()
     endif()
 endif()
 
-include("${ASEXT_SOURCE_PATH}/cmake/GoldSrcExt.cmake")
+include("${METAMOD_SOURCE_PATH}/cmake/SDK.cmake")
+mmfg_goldsrcext_headers()
 add_subdirectory(metamod)
 add_subdirectory(asext)
+
+add_library(ecco_entity_op STATIC
+    src/entity_op_bridge.cpp
+    src/entity_op_bridge.h
+)
+set_target_properties(ecco_entity_op PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(ecco_entity_op PUBLIC cxx_std_20)
+target_include_directories(ecco_entity_op PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(ecco_entity_op PUBLIC Metamod::SDK GoldSrcExt::Headers)
+if(MSVC)
+    target_compile_definitions(ecco_entity_op PRIVATE
+        WIN32 _CRT_SECURE_NO_WARNINGS
+        $<$<CONFIG:Debug>:_DEBUG>
+        $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
+    )
+    target_compile_options(ecco_entity_op PRIVATE /W3 /Zi /MP)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(ecco_entity_op PRIVATE
+        PLATFORM_POSIX LINUX _LINUX
+        $<$<CONFIG:Debug>:_DEBUG>
+        $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
+    )
+    target_compile_options(ecco_entity_op PRIVATE
+        -m32 -march=i686 -mtune=generic -msse -msse2
+        -fno-exceptions -fno-rtti -fvisibility=hidden -g
+        $<$<NOT:$<CONFIG:Debug>>:-O2>
+    )
+endif()
+mmfg_assign_source_groups(ecco_entity_op)
 
 function(ecco_configure_extension target output_name)
     set_target_properties(${target} PROPERTIES
@@ -172,7 +201,7 @@ target_include_directories(ecco PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty"
     "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/tcl/generic"
 )
-target_link_libraries(ecco PRIVATE Metamod::SDK ${CMAKE_DL_LIBS})
+target_link_libraries(ecco PRIVATE ecco_entity_op Metamod::SDK ${CMAKE_DL_LIBS})
 if(WIN32)
     target_sources(ecco PRIVATE src/dllmain.cpp)
     target_link_options(ecco PRIVATE "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/ecco.def")
@@ -180,18 +209,17 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Ecco relies on C++ exceptions (tomlplusplus, config/script parsing) and RTTI (dynamic_cast).
     target_compile_options(ecco PRIVATE -fexceptions -frtti)
 endif()
+mmfg_add_gamedata(ecco scripts/manifests/ecco.json)
 mmfg_assign_source_groups(ecco)
 
 add_library(ecco_base SHARED
     extensions/base/plugin.cpp
-    extensions/base/sdk_api.h
 )
 ecco_configure_extension(ecco_base base)
 target_include_directories(ecco_base PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/mmlib/include/sven"
 )
-target_link_libraries(ecco_base PRIVATE Metamod::SDK)
+target_link_libraries(ecco_base PRIVATE ecco_entity_op Metamod::SDK)
 if(WIN32)
     target_sources(ecco_base PRIVATE extensions/base/dllmain.cpp)
 endif()
@@ -245,6 +273,16 @@ install(FILES licenses/astemplate-LICENSE DESTINATION licenses)
 option(ECCO_BUILD_TESTS "Build the plugin ABI smoke test" ON)
 if(ECCO_BUILD_TESTS)
     enable_testing()
+    add_executable(test_entity_op_bridge tests/test_entity_op_bridge.cpp)
+    target_compile_features(test_entity_op_bridge PRIVATE cxx_std_20)
+    target_link_libraries(test_entity_op_bridge PRIVATE ecco_entity_op)
+    if(NOT WIN32)
+        target_compile_definitions(test_entity_op_bridge PRIVATE PLATFORM_POSIX LINUX _LINUX)
+        target_compile_options(test_entity_op_bridge PRIVATE -m32)
+        target_link_options(test_entity_op_bridge PRIVATE -m32)
+    endif()
+    add_test(NAME test_entity_op_bridge COMMAND test_entity_op_bridge)
+
     add_executable(plugin-smoke tests/plugin_smoke.cpp)
     target_compile_features(plugin-smoke PRIVATE cxx_std_20)
     target_include_directories(plugin-smoke PRIVATE

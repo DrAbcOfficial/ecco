@@ -13,10 +13,9 @@ files. Dependency licenses do not replace this repository's license.
   bundled LibTomMath/zlib notices.
 - [toml++](https://github.com/marzer/tomlplusplus): MIT license, see
   `thirdparty/tomlplusplus/LICENSE`.
-- [mmlib](https://github.com/DrAbcOfficial/mmlib): see `thirdparty/mmlib/`.
-- Transitive dependencies include the customized AngelScript SDK, Capstone,
-  procmap, RapidJSON, Chocobo1Hash and FormatValidation. Their notices remain in
-  their source trees fetched by Git or CMake.
+- Transitive dependencies include GoldSrcExt, the customized AngelScript SDK,
+  Capstone, procmap, RapidJSON, Chocobo1Hash and FormatValidation. Their notices
+  remain in their source trees fetched by Git or CMake.
 
 The CMake, packaging, release and upstream-update workflows are adapted from
 [astemplate](https://github.com/metamod-svencoop/astemplate), under its MIT license.

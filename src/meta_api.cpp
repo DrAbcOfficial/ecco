@@ -49,6 +49,7 @@
 #include "scripts/script_system.h"
 
 #include "meta_utility.h"
+#include "entity_op_bridge.h"
 
 mBOOL dlclose_handle_invalid;
 
@@ -132,6 +133,10 @@ C_DLLEXPORT int Meta_Attach(PLUG_LOADTIME /* now */,
 
     gpGamedllFuncs = pGamedllFuncs;
 
+    EccoEntityOp::GetEntityOpBridge().Acquire(gpMetaUtilFuncs);
+    LOG_MESSAGE(PLID, "Ecco entity operation backend active: %s",
+                EccoEntityOp::BackendKindName(EccoEntityOp::GetEntityOpBridge().GetBackendKind()));
+
     if (!LoadTCLLibrary())
         return FALSE;
     InitializeScriptSystem();
@@ -149,5 +154,6 @@ C_DLLEXPORT int Meta_Detach(PLUG_LOADTIME /* now */,
 {
     UnloadPlugins();
     UnloadTCLLibrary();
+    EccoEntityOp::GetEntityOpBridge().Reset();
     return TRUE;
 }

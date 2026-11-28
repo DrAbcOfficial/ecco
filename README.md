@@ -29,7 +29,9 @@ addons/
 │   ├── dlls/
 │   │   ├── win32/{metamod,asext,ecco}.dll
 │   │   └── linux/{metamod,asext,ecco}.so
-│   ├── gamedata/asext/
+│   ├── gamedata/
+│   │   ├── asext/
+│   │   └── ecco/
 │   └── plugins.ini.example
 └── ecco/
     ├── Config.toml

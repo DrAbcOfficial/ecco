@@ -126,10 +126,13 @@ def verify(prefix, platform, arch):
 
     root = Path(__file__).resolve().parents[1]
     if arch == "x86":
-        gamedata = prefix / "addons/metamod/gamedata/asext"
-        manifest = root / "asext/scripts/manifests/asext.json"
-        subprocess.run([sys.executable, "-B", str(root / "metamod/scripts/sync-gamedata.py"),
-                        "--manifest", str(manifest), "--target-dir", str(gamedata), "--validate-only"], check=True)
+        for plugin_name, manifest in (
+            ("asext", root / "asext/scripts/manifests/asext.json"),
+            ("ecco", root / "scripts/manifests/ecco.json"),
+        ):
+            gamedata = prefix / "addons/metamod/gamedata" / plugin_name
+            subprocess.run([sys.executable, "-B", str(root / "metamod/scripts/sync-gamedata.py"),
+                            "--manifest", str(manifest), "--target-dir", str(gamedata), "--validate-only"], check=True)
 
     for file in (
         "addons/metamod/plugins.ini.example",
@@ -154,7 +157,6 @@ def copy_notices(root, build_tree, destination):
         ("metamod", root / "metamod"),
         ("asext", root / "asext"),
         ("tomlplusplus", root / "thirdparty/tomlplusplus"),
-        ("mmlib", root / "thirdparty/mmlib"),
     ]
     sources += [(path.name, path) for path in (build_tree / "_deps").glob("*-src")]
     for name, source in sources:
@@ -197,7 +199,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     source = git(root, "rev-parse", "HEAD", check=False)
     components = {}
-    for name in ("metamod", "asext", "thirdparty/mmlib", "thirdparty/tcl", "thirdparty/tomlplusplus"):
+    for name in ("metamod", "asext", "thirdparty/tcl", "thirdparty/tomlplusplus"):
         components[name] = {
             "sha": git(root / name, "rev-parse", "HEAD").stdout.strip(),
             "url": git(root / name, "remote", "get-url", "origin").stdout.strip(),

@@ -2,6 +2,7 @@
 #include <ranges>
 
 #include "config/CConfig.h"
+#include "entity_op_bridge.h"
 
 #include "meta_utility.h"
 
@@ -105,14 +106,7 @@ std::string TrimString(const std::string& s)
 
 edict_t* PrivateToEdict(void* PrivateData)
 {
-    if (!PrivateData)
-        return nullptr;
-    constexpr size_t OFFSET_ENTVAR = sizeof(void*);
-    entvars_t**      pev_ptr       = reinterpret_cast<entvars_t**>(static_cast<char*>(PrivateData) + OFFSET_ENTVAR);
-    if (pev_ptr && *pev_ptr)
-        return (*pev_ptr)->pContainingEntity;
-    else
-        return nullptr;
+    return EccoEntityOp::GetEntityOpBridge().PrivateDataToEdict(PrivateData);
 }
 
 void PrecacheOther(const char* szClassname)
@@ -128,6 +122,13 @@ void PrecacheOther(const char* szClassname)
     if (!pEntity)
     {
         ALERT(at_console, "NULL PrivateData in PrecacheOther\n");
+        REMOVE_ENTITY(pent);
+        return;
+    }
+
+    if (EccoEntityOp::GetEntityOpBridge().Precache(pent))
+    {
+        REMOVE_ENTITY(pent);
         return;
     }
 

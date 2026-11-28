@@ -1,5 +1,8 @@
+#include <cstring>
+#include <string>
+
 #include "api/IEccoPlugin.h"
-#include "sdk_api.h"
+#include "entity_op_bridge.h"
 
 //Ecco
 IEccoFuncs* g_pEccoFuncs;
@@ -256,12 +259,14 @@ class CEccoPlugin : public IEccoPlugin {
 			interp->ThrowError("NULL ent", "can not find ent with gived index");
 			return IEccoScriptSystem::Result::Error;
 		}
-		CBaseEntity* pEntity = static_cast<CBasePlayer*>(pent->pvPrivateData);
-		if (!pEntity) {
+		if (!pent->pvPrivateData) {
 			interp->ThrowError("NULL entity", "entity privateData is NULL with gived index");
 			return IEccoScriptSystem::Result::Error;
 		}
-		pEntity->TakeHealth(static_cast<float>(value), DMG_MEDKITHEAL, 0);
+		if (!EccoEntityOp::GetEntityOpBridge().TakeHealth(pent, static_cast<float>(value), EccoEntityOp::kDmgMedkitHeal, 0)) {
+			interp->ThrowError("EntityOp unavailable", "TakeHealth requires GoldSrcEntityOpExt or CBaseEntity_TakeHealth gamedata");
+			return IEccoScriptSystem::Result::Error;
+		}
 		return IEccoScriptSystem::Result::OK;
 		});
 	g_pScriptSystem->CreateCommand("armor", "int ent_index, int value", "armor a entity", [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
@@ -272,12 +277,14 @@ class CEccoPlugin : public IEccoPlugin {
 			interp->ThrowError("NULL ent", "can not find ent with gived index");
 			return IEccoScriptSystem::Result::Error;
 		}
-		CBaseEntity* pEntity = static_cast<CBasePlayer*>(pent->pvPrivateData);
-		if (!pEntity) {
+		if (!pent->pvPrivateData) {
 			interp->ThrowError("NULL entity", "entity privateData is NULL with gived index");
 			return IEccoScriptSystem::Result::Error;
 		}
-		pEntity->TakeArmor(static_cast<float>(value), DMG_MEDKITHEAL, 0);
+		if (!EccoEntityOp::GetEntityOpBridge().TakeArmor(pent, static_cast<float>(value), EccoEntityOp::kDmgMedkitHeal, 0)) {
+			interp->ThrowError("EntityOp unavailable", "TakeArmor requires ISvenCoopEntityOpExt or CBaseEntity_TakeArmor gamedata");
+			return IEccoScriptSystem::Result::Error;
+		}
 		return IEccoScriptSystem::Result::OK;
 		});
 	g_pScriptSystem->CreateCommand("hurt", "int ent_index, int value", "hurt a entity", [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
@@ -288,12 +295,14 @@ class CEccoPlugin : public IEccoPlugin {
 			interp->ThrowError("NULL ent", "can not find ent with gived index");
 			return IEccoScriptSystem::Result::Error;
 		}
-		CBaseEntity* pEntity = static_cast<CBasePlayer*>(pent->pvPrivateData);
-		if (!pEntity) {
+		if (!pent->pvPrivateData) {
 			interp->ThrowError("NULL entity", "entity privateData is NULL with gived index");
 			return IEccoScriptSystem::Result::Error;
 		}
-		pEntity->TakeDamage(nullptr, nullptr, static_cast<float>(value), DMG_GENERIC);
+		if (!EccoEntityOp::GetEntityOpBridge().TakeDamage(pent, nullptr, nullptr, static_cast<float>(value), EccoEntityOp::kDmgGeneric)) {
+			interp->ThrowError("EntityOp unavailable", "TakeDamage requires GoldSrcEntityOpExt or CBaseEntity_TakeDamage gamedata");
+			return IEccoScriptSystem::Result::Error;
+		}
 		return IEccoScriptSystem::Result::OK;
 		});
 	g_pScriptSystem->CreateCommand("create_entity", "string classname", "create a entity", [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
@@ -348,12 +357,23 @@ class CEccoPlugin : public IEccoPlugin {
 			interp->ThrowError("NULL ent", "Try to respawn a NULL player!");
 			return IEccoScriptSystem::Result::Error;
 		}
-		CBasePlayer* pPlayer = static_cast<CBasePlayer*>(pent->pvPrivateData);
-		if (!pPlayer || !pPlayer->IsPlayer()) {
+		if (!pent->pvPrivateData) {
 			interp->ThrowError("NULL ent", "Try to respawn is NOT a player!");
 			return IEccoScriptSystem::Result::Error;
 		}
-		pPlayer->BeginRevive(revive);
+		bool isPlayer = false;
+		if (!EccoEntityOp::GetEntityOpBridge().IsPlayer(pent, &isPlayer)) {
+			interp->ThrowError("EntityOp unavailable", "IsPlayer requires GoldSrcEntityOpExt or CBaseEntity_IsPlayer gamedata");
+			return IEccoScriptSystem::Result::Error;
+		}
+		if (!isPlayer) {
+			interp->ThrowError("NULL ent", "Try to respawn is NOT a player!");
+			return IEccoScriptSystem::Result::Error;
+		}
+		if (!EccoEntityOp::GetEntityOpBridge().BeginRevive(pent, revive)) {
+			interp->ThrowError("EntityOp unavailable", "BeginRevive requires ISvenCoopEntityOpExt or CBaseEntity_BeginRevive gamedata");
+			return IEccoScriptSystem::Result::Error;
+		}
 		return IEccoScriptSystem::Result::OK;
 		});
 	g_pScriptSystem->CreateCommand("con_command", "string cmd, string args", "send a cmd to console", [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
@@ -448,10 +468,13 @@ class CEccoPlugin : public IEccoPlugin {
 	};
 
 	virtual void Initialize() {
+		EccoEntityOp::GetEntityOpBridge().Acquire(gpMetaUtilFuncs);
 		RegisteMethods();
 	};
 
-	virtual void Shutdown() {};
+	virtual void Shutdown() {
+		EccoEntityOp::GetEntityOpBridge().Reset();
+	};
 };
 static CEccoPlugin s_EccoPluginInstance;
 

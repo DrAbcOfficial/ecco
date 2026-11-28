@@ -1,6 +1,3 @@
-[submodule "ecco/mmlib"]
-	path = thirdparty/mmlib
-	url = https://github.com/DrAbcOfficial/mmlib
 [submodule "ecco/tomlplusplus"]
 	path = thirdparty/tomlplusplus
 	url = https://github.com/marzer/tomlplusplus
