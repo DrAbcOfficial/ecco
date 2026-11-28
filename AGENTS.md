@@ -80,24 +80,29 @@ ecco/
 │   ├── CEccoFuncs.h/cpp     # 核心功能实现
 │   └── plugin_system.cpp    # 插件系统管理
 │
-├── mmlib/                   # Metamod 工具库
-│   └── src/
-│       ├── Scheduler.cpp    # 调度器
-│       └── Util.cpp         # 工具函数
+├── extensions/              # 官方原生扩展
+│   ├── base/                # 基础游戏功能扩展 (base.dll / base.so)
+│   └── angelscript/         # AngelScript 互操作扩展 (angelscript.dll / angelscript.so)
 │
-├── metamod/                 # Metamod 框架头文件
-├── tcl/                     # TCL 解释器库
-├── tomlplusplus/            # TOML 解析库
+├── metamod/                 # Metamod 5:18 顶层子模块
+├── asext/                   # ASExt 顶层子模块
+├── thirdparty/              # 第三方依赖子模块
+│   ├── mmlib/               # Metamod 工具库 (Scheduler + Sven private_api)
+│   ├── tcl/                 # Tcl 9.1 解释器源码
+│   └── tomlplusplus/        # TOML 解析库
 │
-└── package/                 # 运行时包
-    ├── Config.toml          # 主配置文件
-    ├── lang/                # 语言文件
-    │   ├── english.toml
-    │   ├── schinese.toml
-    │   └── spanish.toml
-    └── scripts/             # 脚本文件
-        ├── weapon_crowbar.toml
-        └── example.toml
+├── assets/                  # 运行时资产与示例配置
+│   ├── plugins.ini.example  # Metamod 插件加载示例
+│   ├── logo.png
+│   └── ecco/                # 默认配置、多语言与脚本模板
+│       ├── Config.toml
+│       ├── lang/
+│       └── scripts/
+│
+├── cmake/                   # CMake 辅助模块 (FormatValidation)
+├── scripts/                 # Tcl 构建、打包、上游同步脚本
+├── tests/                   # 插件 ABI/运行时冒烟测试与脚本单元测试
+└── CMakeLists.txt           # 统一 CMake 构建入口
 ```
 
 ### 系统架构图

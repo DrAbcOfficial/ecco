@@ -1,0 +1,4 @@
+# Generated / vendor-derived Tcl dynamic binding headers and loader table.
+src/scripts/tcl_dynamic.h
+src/scripts/tclDecls_dynamic.h
+src/scripts/tcl_loader.cpp

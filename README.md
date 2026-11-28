@@ -1,59 +1,101 @@
-# `Ecco`: A complete Economy & Buy Menu Plugin <img align="right" src="./resource/logo.png" width="220" height="140" alt="Ecco" />
+# `Ecco`: A complete Economy & Buy Menu Plugin <img align="right" src="./assets/logo.png" width="220" height="140" alt="Ecco" />
 
-
-Ecco is a complete economy & buy menu plugin mainly aimed Sven Co-op 5.x, It is designed to add many commands via toml files to purchase items from different plugins.
+Ecco is a complete economy & buy menu plugin mainly aimed at Sven Co-op 5.x (Metamod 5:18). It lets servers define buy menu items and economy logic through TOML configurations and Tcl 9.1 scripts, with native C++ extensions (`base`, `angelscript`).
 
 ---
 
+## 1. <a name='Install'></a>Install
 
-##  1. <a name='Install'></a>Install
+Release archives are self-contained and bundle matching `metamod`, `asext` (with gamedata), `ecco`, the `base` and `angelscript` extensions, and the Tcl 9.1 runtime.
 
-1. install metamod-p or metamod-r or metamod-svencoop
-2. grab ecco binary from action or release or build by yourslef
-3. edit `(GAME_FOLDER)/addons/metamod/plugins.ini`
-4. add 
+1. Download the archive for your platform from GitHub Releases or Actions (`ecco-windows-x86-Release.zip` or `ecco-linux-x86-Release.tar.gz`).
+2. Copy the `build/addons/` directory into your Sven Co-op `svencoop/` game directory (and optionally copy `build/sven_scripts/EccoHelper.as` into your AngelScript scripts directory).
+3. Merge the relevant lines from `addons/metamod/plugins.ini.example` into `addons/metamod/plugins.ini`:
 
-``` ini
-
-win32 addons/ecco/ecco.dll
-linux addons/ecco/ecco.so
-
+```ini
+win32 addons/metamod/dlls/win32/asext.dll
+win32 addons/metamod/dlls/win32/ecco.dll
+lin32 addons/metamod/dlls/linux/asext.so
+lin32 addons/metamod/dlls/linux/ecco.so
 ```
 
-5. enjoy your new store :3
+4. Restart the server and enjoy your store :3
+
+### Runtime directory layout
+
+```text
+addons/
+├── metamod/
+│   ├── dlls/
+│   │   ├── win32/{metamod,asext,ecco}.dll
+│   │   └── linux/{metamod,asext,ecco}.so
+│   ├── gamedata/asext/
+│   └── plugins.ini.example
+└── ecco/
+    ├── Config.toml
+    ├── lang/
+    ├── scripts/
+    ├── extensions/
+    │   ├── win32/{base,angelscript}.dll
+    │   └── linux/{base,angelscript}.so
+    └── tcl/
+        ├── lib/
+        ├── win32/{tcl91,libtommath,zlib1}.dll, pkg/
+        └── linux/libtcl9.1.so
+```
+
+> Legacy flat layouts (`addons/ecco/extensions/` and `addons/ecco/tcl/`) remain supported as runtime fallbacks when the per-architecture subdirectory is absent.
 
 ---
 
-##  2. <a name='Build'></a>Build
+## 2. <a name='Build'></a>Build
 
-If you are using systems that are not covered by automatic builds (yum's and aur's) 
+Ecco uses CMake 3.21+ as its unified build system (aligned with [astemplate](https://github.com/metamod-svencoop/astemplate)) and targets Metamod 5:18 on 32-bit Windows (MSVC Win32) and 32-bit Linux (`i386`).
 
-or want to add new hooks yourself, you can follow these steps to configure your build environment.
+```bash
+git clone --recursive https://github.com/hzqst/ecco.git
+cd ecco
+```
 
-1. Install everything you need
-   
-	<img src="https://img.shields.io/badge/Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white"/>
+### Windows (MSVC Win32)
 
-	1. [Git](https://git-scm.com/download/win) or `winget install --id Git.Git -e --source winget`
-	2. [Visual Studio with vc143 toolset](https://visualstudio.microsoft.com/) And [C++ desktop development](https://learn.microsoft.com/en-us/cpp/ide/using-the-visual-studio-ide-for-cpp-desktop-development?view=msvc-170)
+Prerequisites: Visual Studio 2022 (Desktop development with C++), CMake 3.21+, Python 3.8+.
 
-2. Exec scripts
-	<img src="https://img.shields.io/badge/Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white"/>
-	
-	1. `./win_init.ps1`
-	2. `./win_build.ps1`
+```powershell
+cmake -S . -B build/x86/Release -A Win32
+cmake --build build/x86/Release --config Release --parallel 4
+ctest --test-dir build/x86/Release -C Release --output-on-failure
+cmake --install build/x86/Release --config Release
+python scripts/package.py --config Release --platform windows --arch x86
+```
 
-	<img src="https://img.shields.io/badge/Debian-A81D33?style=for-the-badge&logo=debian&logoColor=white"/>
+### Linux (i386)
 
-	1. `./linux_init.sh`
-	2. `./linux_build.sh`
+Prerequisites: `gcc-multilib`, `g++-multilib`, `make`, CMake 3.21+, Python 3.8+.
 
-	
+```bash
+cmake -S . -B build/x86/Release -DCMAKE_BUILD_TYPE=Release
+cmake --build build/x86/Release --parallel 4
+ctest --test-dir build/x86/Release --output-on-failure
+cmake --install build/x86/Release
+python3 scripts/package.py --config Release --platform linux --arch x86
+```
+
+### Formatting
+
+```bash
+python3 -m pip install clang-format==23.1.3
+cmake -S . -B build/format -DFORMAT_VALIDATION_ONLY=ON
+cmake --build build/format --target format-check
+```
+
+---
+
 # Yes, it works on Half-Life, but not very well
 
-<img src="./resource/20250823-191047.jpg" width="1440" height="640"/>
+<img src="./assets/20250823-191047.jpg" width="1440" height="640"/>
 
-<img src="./resource/20250823-191651.jpg" width="1440" height="640"/>
+<img src="./assets/20250823-191651.jpg" width="1440" height="640"/>
 
 ## 3. <a name='Config'></a>Configuration
 
@@ -86,11 +128,11 @@ For detailed script writing instructions, please refer to the [Ecco Script Writi
 
 ### 4.1 Script File Location
 
-Script files are located in the `addons/ecco/scripts/` directory and use the `.tcl` file extension.
+Script files are located in the `addons/ecco/scripts/` directory and use the `.toml` script descriptor format.
 
 ### 4.2 Script System Features
 
-- Uses Tcl language, simple and easy to learn
+- Uses Tcl 9.1 language, simple and easy to learn
 - Rich API function library
 - Automatically builds hierarchical buy menus
 - Supports complex game logic

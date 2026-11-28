@@ -1,0 +1,8 @@
+; Merge the lines for your platform into addons/metamod/plugins.ini.
+; Start a fresh server after installing Ecco and ASExt.
+;
+; 32-bit (GoldSrc / Sven Co-op x86):
+win32 addons/metamod/dlls/win32/asext.dll
+win32 addons/metamod/dlls/win32/ecco.dll
+lin32 addons/metamod/dlls/linux/asext.so
+lin32 addons/metamod/dlls/linux/ecco.so

@@ -1,18 +1,15 @@
-[submodule "ecco/metamod"]
-	path = ecco/metamod
-	url = https://github.com/metamod-svencoop/metamod-svencoop.git
 [submodule "ecco/mmlib"]
-	path = ecco/mmlib
+	path = thirdparty/mmlib
 	url = https://github.com/DrAbcOfficial/mmlib
 [submodule "ecco/tomlplusplus"]
-	path = ecco/tomlplusplus
+	path = thirdparty/tomlplusplus
 	url = https://github.com/marzer/tomlplusplus
-[submodule "base/mmlib"]
-	path = base/mmlib
-	url = https://github.com/DrAbcOfficial/mmlib
 [submodule "ecco/tcl"]
-	path = ecco/tcl
+	path = thirdparty/tcl
 	url = https://github.com/tcltk/tcl
-[submodule "angelscript/metamod"]
-	path = angelscript/metamod
-	url = https://github.com/metamod-svencoop/metamod-svencoop.git
+[submodule "metamod"]
+	path = metamod
+	url = https://github.com/metamod-svencoop/metamod.git
+[submodule "asext"]
+	path = asext
+	url = https://github.com/metamod-svencoop/asext.git
