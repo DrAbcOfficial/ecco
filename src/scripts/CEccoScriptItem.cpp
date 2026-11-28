@@ -24,8 +24,8 @@ CEccoScriptItem::CEccoScriptItem(std::string path)
         {
             for (auto iter = precache->begin(); iter != precache->end(); iter++)
             {
-                std::filesystem::path path   = (*iter).value_or("");
-                std::string           result = path.string();
+                std::filesystem::path path = (*iter).value_or("");
+                std::string           result;
                 if (!path.empty())
                 {
                     auto ext = path.extension();
@@ -36,7 +36,7 @@ CEccoScriptItem::CEccoScriptItem(std::string path)
                     else if (ext == ".mdl")
                         result = "models/";
                     else
-                        LOG_CONSOLE(PLID, "Unknown extension: %s, but add it to precache list and try to precache.", ext);
+                        LOG_CONSOLE(PLID, "Unknown extension: %s, but add it to precache list and try to precache.", ext.string().c_str());
                     result += path.string();
                     char* p = new char[result.size() + 1];
                     strcpy(p, result.c_str());
@@ -95,19 +95,26 @@ CEccoScriptItem::~CEccoScriptItem()
     m_aryOtherPrecaches.clear();
 }
 
+//引擎预缓存表只保存字符串指针、不复制内容；放进引擎字符串池，保证存活到换图
+static char* AllocPrecacheString(const char* str)
+{
+    return const_cast<char*>(STRING(ALLOC_STRING(str)));
+}
+
 void CEccoScriptItem::Precache()
 {
     for (auto p : m_aryPrecaches)
     {
-        PRECACHE_MODEL(p);
-        PRECACHE_GENERIC(p);
+        char* path = AllocPrecacheString(p);
+        PRECACHE_MODEL(path);
+        PRECACHE_GENERIC(path);
     }
     for (auto p : m_arySoundPrecaches)
     {
-        PRECACHE_SOUND(p);
+        PRECACHE_SOUND(AllocPrecacheString(p));
         std::filesystem::path generic = "sound";
         generic                       = generic / p;
-        PRECACHE_GENERIC(const_cast<char*>(generic.string().c_str()));
+        PRECACHE_GENERIC(AllocPrecacheString(generic.string().c_str()));
     }
     for (auto p : m_aryOtherPrecaches)
     {

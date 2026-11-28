@@ -19,5 +19,6 @@ public:
     virtual void AddHook(Hook_Type type, void* func);
     virtual void RemoveHook(Hook_Type type, void* func);
 
-    virtual void GetTranslation(edict_t* pent, const char* code, char* dest);
+    virtual void   GetTranslation(edict_t* pent, const char* code, char* dest);
+    virtual size_t GetTranslationEx(edict_t* pent, const char* code, char* dest, size_t dest_size);
 };

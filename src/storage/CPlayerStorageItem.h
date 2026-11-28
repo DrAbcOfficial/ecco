@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <string>
 #include "api/IPlayerStorageItem.h"
 
@@ -21,6 +22,7 @@ public:
     virtual void        SetAdminLevel(ADMIN_LEVEL level);
 
     virtual edict_t* GetPlayer() const;
+    std::uint64_t    GetScriptGeneration() const { return m_scriptGeneration; }
 
     virtual void SaveData();
 
@@ -56,6 +58,9 @@ private:
     void MarkDirty();
 
 private:
+    inline static std::uint64_t s_lastScriptGeneration = 0;
+    const std::uint64_t         m_scriptGeneration     = ++s_lastScriptGeneration;
+
     bool  m_bDirty        = false;
     float m_fLastSaveTime = 0;
 };

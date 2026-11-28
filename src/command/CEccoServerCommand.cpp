@@ -57,7 +57,7 @@ bool CEccoServerCommand::PrivateCall(const std::vector<std::string>& args)
     {
         std::string errorMsg = m_szDescription;
         errorMsg += "\n    Usage: \n    " + GetUsage();
-        LOG_CONSOLE(PLID, errorMsg.c_str());
+        LOG_CONSOLE(PLID, "%s", errorMsg.c_str());
         return true;
     }
     return m_pfnCallback(this, args);

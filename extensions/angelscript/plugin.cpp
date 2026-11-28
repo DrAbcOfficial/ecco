@@ -1,4 +1,5 @@
 #include "api/IEccoPlugin.h"
+#include "EccoModuleReference.h"
 
 #include "signatures_template.h"
 #include "angelscript/angelscript.hpp"
@@ -8,6 +9,8 @@ IMPORT_ASEXT_API_DEFINE()
 //Ecco
 IEccoFuncs* g_pEccoFuncs;
 IEccoScriptSystem* g_pScriptSystem;
+bool g_bEccoAngelScriptActive = false;
+static bool s_bindingsPublished = false;
 //HLSDK
 enginefuncs_t g_engfuncs;
 globalvars_t* gpGlobals;
@@ -18,6 +21,12 @@ mutil_funcs_t* gpMetaUtilFuncs;		// metamod utility functions
 plugin_info_t* gpPlugin_info;			// master plugin info
 
 #define PLUGIN_VERSION __DATE__ "T" __TIME__
+
+ECCO_API bool EccoExtensionCanUnload(bool forced) {
+	if (forced)
+		g_bEccoAngelScriptActive = false;
+	return !s_bindingsPublished;
+}
 
 static void OnPlayerCreditsChanged(IPlayerStorageItem* player, int oldCredits, int &credits) {
     edict_t* plr = player->GetPlayer();
@@ -38,13 +47,14 @@ static void OnPlayerScoreToCredits(IPlayerStorageItem* player, int score, int& a
     added = newAdded;
 }
 static void OnMenuExcuted(IEccoBaseExcutor* menu, IPlayerStorageItem* player) {
-    edict_t* plr = player->GetPlayer();
+    edict_t* plr = player ? player->GetPlayer() : nullptr;
     if (!plr)
         return;
-    AS_CALL(MenuExcuted, menu, plr->pvPrivateData);
+    CallAngelScriptMenuHook(menu, plr->pvPrivateData);
 }
 
 class CEccoPlugin : public IEccoPlugin {
+	bool m_hooksInitialized = false;
 	virtual const char* GetName() const { return "AngelScript"; };
 	virtual const char* GetDescription() const { return "Angelscript interface"; }
 	virtual const char* GetVersion() const { return PLUGIN_VERSION; };
@@ -77,17 +87,44 @@ class CEccoPlugin : public IEccoPlugin {
 		gpGamedllFuncs = penGamedllFuncs;
 		gpMetaUtilFuncs = penMetaUtilFuncs;
 		gpPlugin_info = pPluginInfo;
-		if (ImportASAPI()) {
-			RegisterAngelScriptMethods();
-			RegisterAngelScriptHooks();
+		if (!ImportASAPI())
+			return;
+		if (!ASEXT_RegisterDocInitCallback)
+			return;
+
+		void* core = RetainEccoModule(g_pEccoFuncs);
+		void* extension = RetainEccoModule(reinterpret_cast<const void*>(&RegisterAngelScriptMethods));
+		void* asext = RetainEccoModule(reinterpret_cast<const void*>(ASEXT_RegisterDocInitCallback));
+		if (core && extension && asext) {
+			g_bEccoAngelScriptActive = true;
+			if (RegisterAngelScriptMethods()) {
+				// ASExt retains native bindings for the process lifetime.
+				s_bindingsPublished = true;
+				RegisterAngelScriptHooks();
+				return;
+			}
+			g_bEccoAngelScriptActive = false;
 		}
+		ReleaseEccoModule(asext);
+		ReleaseEccoModule(extension);
+		ReleaseEccoModule(core);
 	};
 	virtual void Initialize(){
+		if (!g_bEccoAngelScriptActive || m_hooksInitialized)
+			return;
         g_pEccoFuncs->AddHook(Hook_Type::ON_PLAYER_CREDITS_CHANGED, (void*)&OnPlayerCreditsChanged);
 		g_pEccoFuncs->AddHook(Hook_Type::ON_PLAYER_SCORE_TO_CREDITS, (void*)&OnPlayerScoreToCredits);
 		g_pEccoFuncs->AddHook(Hook_Type::ON_MENU_EXCUTE, (void*)&OnMenuExcuted);
+		m_hooksInitialized = true;
     };
 	virtual void Shutdown() {
+		g_bEccoAngelScriptActive = false;
+		if (m_hooksInitialized) {
+			g_pEccoFuncs->RemoveHook(Hook_Type::ON_PLAYER_CREDITS_CHANGED, (void*)&OnPlayerCreditsChanged);
+			g_pEccoFuncs->RemoveHook(Hook_Type::ON_PLAYER_SCORE_TO_CREDITS, (void*)&OnPlayerScoreToCredits);
+			g_pEccoFuncs->RemoveHook(Hook_Type::ON_MENU_EXCUTE, (void*)&OnMenuExcuted);
+			m_hooksInitialized = false;
+		}
         extern void CleanASTCLFuncs();
         CleanASTCLFuncs();
     };

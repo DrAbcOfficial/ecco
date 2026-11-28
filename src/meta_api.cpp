@@ -49,9 +49,11 @@
 #include "scripts/script_system.h"
 
 #include "meta_utility.h"
+#include "EccoModuleReference.h"
 #include "entity_op_bridge.h"
 
-mBOOL dlclose_handle_invalid;
+mBOOL       dlclose_handle_invalid;
+static bool s_retiredWithLiveCallbacks = false;
 
 // Must provide at least one of these..
 static META_FUNCTIONS gMetaFunctionTable = {
@@ -115,6 +117,11 @@ C_DLLEXPORT int Meta_Attach(PLUG_LOADTIME /* now */,
                             meta_globals_t*  pMGlobals,
                             gamedll_funcs_t* pGamedllFuncs)
 {
+    if (s_retiredWithLiveCallbacks)
+    {
+        LOG_ERROR(PLID, "Ecco cannot be reattached until the server restarts");
+        return FALSE;
+    }
     if (!pMGlobals)
     {
         LOG_ERROR(PLID, "Meta_Attach called with null pMGlobals");
@@ -143,6 +150,10 @@ C_DLLEXPORT int Meta_Attach(PLUG_LOADTIME /* now */,
     // Load all plugins
     LoadPlugins();
     CallPluginQuery();
+    // Metamod checks PT_NEVER before it honors forced unload or reload,
+    // so Ecco keeps running instead of retiring until the server restarts.
+    if (!CanUnloadPlugins(false))
+        Plugin_info.unloadable = PT_NEVER;
     return TRUE;
 }
 
@@ -150,8 +161,35 @@ C_DLLEXPORT int Meta_Attach(PLUG_LOADTIME /* now */,
 // now		(given) current phase, ie during map, etc
 // reason	(given) why detaching (refresh, console unload, forced unload, etc)
 C_DLLEXPORT int Meta_Detach(PLUG_LOADTIME /* now */,
-                            PL_UNLOAD_REASON /* reason */)
+                            PL_UNLOAD_REASON reason)
 {
+    const bool forced = reason == PNL_RELOAD || reason == PNL_CMD_FORCED;
+    if (IsScriptSystemActive())
+    {
+        if (forced)
+        {
+            // Metamod ignores a refusal for reload and forced console unload.
+            // Keep the running stack, extensions and interpreter mapped until process exit.
+            RetainEccoModule(&s_retiredWithLiveCallbacks);
+            s_retiredWithLiveCallbacks = true;
+            CanUnloadPlugins(true);
+            BeginScriptSystemShutdown();
+        }
+        LOG_ERROR(PLID, "Cannot detach Ecco while Tcl is executing");
+        return FALSE;
+    }
+
+    if (!CanUnloadPlugins(forced))
+    {
+        if (forced)
+        {
+            s_retiredWithLiveCallbacks = true;
+            BeginScriptSystemShutdown();
+        }
+        LOG_ERROR(PLID, "Cannot detach Ecco while its AngelScript bindings are registered. Restart the server to unload them.");
+        return FALSE;
+    }
+
     UnloadPlugins();
     UnloadTCLLibrary();
     EccoEntityOp::GetEntityOpBridge().Reset();
