@@ -22,6 +22,7 @@ enum class BackendKind
     HostSvenCoop,
     HostGoldSrc,
     LegacyGamedata,
+    LegacyStaticHeader,
 };
 
 struct VFuncSlots

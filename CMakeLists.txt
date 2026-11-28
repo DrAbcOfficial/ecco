@@ -53,6 +53,7 @@ add_subdirectory(asext)
 add_library(ecco_entity_op STATIC
     src/entity_op_bridge.cpp
     src/entity_op_bridge.h
+    src/legacy_sven_entity.h
 )
 set_target_properties(ecco_entity_op PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_features(ecco_entity_op PUBLIC cxx_std_20)

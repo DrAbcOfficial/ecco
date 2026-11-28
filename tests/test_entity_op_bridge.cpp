@@ -1,4 +1,5 @@
 #include "entity_op_bridge.h"
+#include "legacy_sven_entity.h"
 
 #include <cmath>
 #include <cstdio>
@@ -383,6 +384,276 @@ void TestLegacyGamedataFallback()
           "LegacyGamedata BeginRevive");
 }
 
+void TestHostGoldSrcWithoutGamedataDoesNotUseSvenStaticHeader()
+{
+    MockSvenHost host;
+    edict_t      ent{};
+    int          dummy = 0;
+    ent.pvPrivateData  = &dummy;
+    host.expectedEdict = &ent;
+    g_activeSvenHost   = &host;
+    g_exposeBaseOnly   = true;
+
+    EccoEntityOp::EntityOpBridge bridge;
+    bridge.AcquireWithFactory(&MockCreateInterface, nullptr, nullptr);
+    Check(bridge.GetBackendKind() == EccoEntityOp::BackendKind::HostGoldSrc, "stays HostGoldSrc without gamedata");
+    Check(!bridge.TakeArmor(&ent, 10.0f, EccoEntityOp::kDmgMedkitHeal, 0), "HostGoldSrc never jumps into Sven static header for TakeArmor");
+    Check(!bridge.BeginRevive(&ent, 1.0f), "HostGoldSrc never jumps into Sven static header for BeginRevive");
+}
+
+class MockLegacyStaticEntity final : public EccoEntityOp::LegacySvenBaseEntity
+{
+public:
+    int        precacheCalls    = 0;
+    int        traceAttackCalls = 0;
+    int        takeDamageCalls  = 0;
+    int        takeHealthCalls  = 0;
+    int        takeArmorCalls   = 0;
+    int        beginReviveCalls = 0;
+    entvars_t* lastAttacker     = nullptr;
+    float      lastDamage       = 0.0f;
+    Vector     lastDir          = Vector(0, 0, 0);
+    int        lastDamageType   = 0;
+    float      lastHealth       = 0.0f;
+    int        lastHealthCap    = -1;
+    float      lastArmor        = 0.0f;
+    int        lastArmorCap     = -1;
+    float      lastRevive       = 0.0f;
+    bool       playerFlag       = true;
+
+    void _pad0() override {}
+    void _pad1() override {}
+    void _pad2() override {}
+
+    void Precache() override
+    {
+        ++precacheCalls;
+    }
+
+    void _pad4() override {}
+    void _pad5() override {}
+    void _pad6() override {}
+    void _pad7() override {}
+    void _pad8() override {}
+    void _pad9() override {}
+    void _pad10() override {}
+    void _pad11() override {}
+    void _pad12() override {}
+    void _pad13() override {}
+    void _pad14() override {}
+    void _pad15() override {}
+    void _pad16() override {}
+    void _pad17() override {}
+    void _pad18() override {}
+    void _pad19() override {}
+
+    void TraceAttack(entvars_t* pevAttacker, float flDamage, Vector vecDir, TraceResult*, int bitsDamageType) override
+    {
+        ++traceAttackCalls;
+        lastAttacker   = pevAttacker;
+        lastDamage     = flDamage;
+        lastDir        = vecDir;
+        lastDamageType = bitsDamageType;
+    }
+
+    int TakeDamage(entvars_t*, entvars_t* pevAttacker, float flDamage, int bitsDamageType) override
+    {
+        ++takeDamageCalls;
+        lastAttacker   = pevAttacker;
+        lastDamage     = flDamage;
+        lastDamageType = bitsDamageType;
+        return 77;
+    }
+
+    bool TakeHealth(float flHealth, int bitsDamageType, int healthCap) override
+    {
+        ++takeHealthCalls;
+        lastHealth     = flHealth;
+        lastDamageType = bitsDamageType;
+        lastHealthCap  = healthCap;
+        return true;
+    }
+
+    bool TakeArmor(float flArmor, int bitsDamageType, int armorCap) override
+    {
+        ++takeArmorCalls;
+        lastArmor      = flArmor;
+        lastDamageType = bitsDamageType;
+        lastArmorCap   = armorCap;
+        return true;
+    }
+
+    void _pad24() override {}
+    void _pad25() override {}
+    void _pad26() override {}
+    void _pad27() override {}
+    void _pad28() override {}
+    void _pad29() override {}
+    void _pad30() override {}
+    void _pad31() override {}
+    void _pad32() override {}
+    void _pad33() override {}
+    void _pad34() override {}
+    void _pad35() override {}
+    void _pad36() override {}
+    void _pad37() override {}
+    void _pad38() override {}
+    void _pad39() override {}
+    void _pad40() override {}
+    void _pad41() override {}
+    void _pad42() override {}
+    void _pad43() override {}
+    void _pad44() override {}
+    void _pad45() override {}
+    void _pad46() override {}
+    void _pad47() override {}
+    void _pad48() override {}
+    void _pad49() override {}
+    void _pad50() override {}
+    void _pad51() override {}
+    void _pad52() override {}
+    void _pad53() override {}
+    void _pad54() override {}
+
+    bool IsPlayer() override
+    {
+        return playerFlag;
+    }
+
+    void _pad56() override {}
+    void _pad57() override {}
+    void _pad58() override {}
+    void _pad59() override {}
+    void _pad60() override {}
+    void _pad61() override {}
+    void _pad62() override {}
+    void _pad63() override {}
+    void _pad64() override {}
+    void _pad65() override {}
+    void _pad66() override {}
+    void _pad67() override {}
+    void _pad68() override {}
+    void _pad69() override {}
+    void _pad70() override {}
+    void _pad71() override {}
+    void _pad72() override {}
+    void _pad73() override {}
+    void _pad74() override {}
+    void _pad75() override {}
+    void _pad76() override {}
+    void _pad77() override {}
+    void _pad78() override {}
+    void _pad79() override {}
+    void _pad80() override {}
+    void _pad81() override {}
+    void _pad82() override {}
+    void _pad83() override {}
+    void _pad84() override {}
+    void _pad85() override {}
+    void _pad86() override {}
+    void _pad87() override {}
+    void _pad88() override {}
+    void _pad89() override {}
+#ifndef _WIN32
+    void _pad90_linux() override {}
+#endif
+
+    void BeginRevive(float flTimeUntilRevive) override
+    {
+        ++beginReviveCalls;
+        lastRevive = flTimeUntilRevive;
+    }
+};
+
+meta_gamesymbol_status_t MockResolveSven10257Slots(void* moduleBase, const char* symbolName, uint32_t* outIndex)
+{
+    if (!moduleBase || !symbolName || !outIndex)
+        return META_GAMESYMBOL_INVALID_ARGUMENT;
+
+    if (0 == std::strcmp(symbolName, "CBaseEntity_Precache"))
+        *outIndex = 3;
+    else if (0 == std::strcmp(symbolName, "CBaseEntity_TraceAttack"))
+        *outIndex = 20;
+    else if (0 == std::strcmp(symbolName, "CBaseEntity_TakeDamage"))
+        *outIndex = 21;
+    else if (0 == std::strcmp(symbolName, "CBaseEntity_TakeHealth"))
+        *outIndex = 22;
+    else if (0 == std::strcmp(symbolName, "CBaseEntity_TakeArmor"))
+        *outIndex = 23;
+    else if (0 == std::strcmp(symbolName, "CBaseEntity_IsPlayer"))
+        *outIndex = 55;
+    else if (0 == std::strcmp(symbolName, "CBaseEntity_BeginRevive"))
+#ifdef _WIN32
+        *outIndex = 90;
+#else
+        *outIndex = 91;
+#endif
+    else
+        return META_GAMESYMBOL_SYMBOL_NOT_FOUND;
+
+    return META_GAMESYMBOL_OK;
+}
+
+void TestLegacyStaticHeaderFallback()
+{
+    MockLegacyStaticEntity entity;
+    edict_t                ent{};
+    ent.v.pContainingEntity = &ent;
+    entity.pev              = &ent.v;
+    ent.pvPrivateData       = &entity;
+
+    // 1. Verify LegacyStaticHeader mode when both CreateInterface and gamedata are absent.
+    EccoEntityOp::EntityOpBridge bridge;
+    bridge.AcquireWithFactory(nullptr, nullptr, nullptr);
+    Check(bridge.GetBackendKind() == EccoEntityOp::BackendKind::LegacyStaticHeader, "falls back to LegacyStaticHeader when neither host nor gamedata exists");
+    Check(bridge.PrivateDataToEdict(ent.pvPrivateData) == &ent, "LegacyStaticHeader PrivateDataToEdict");
+
+    Check(bridge.Precache(&ent) && entity.precacheCalls == 1, "LegacyStaticHeader Precache");
+
+    TraceResult tr{};
+    Check(bridge.TraceAttack(&ent, &ent.v, 11.5f, Vector(7.0f, 8.0f, 9.0f), &tr, 55), "LegacyStaticHeader TraceAttack");
+    Check(entity.traceAttackCalls == 1 && entity.lastAttacker == &ent.v && std::fabs(entity.lastDamage - 11.5f) < 0.001f && std::fabs(entity.lastDir.y - 8.0f) < 0.001f && entity.lastDamageType == 55,
+          "LegacyStaticHeader TraceAttack forwarded args");
+
+    int dmgResult = 0;
+    Check(bridge.TakeDamage(&ent, nullptr, &ent.v, 44.0f, EccoEntityOp::kDmgGeneric, &dmgResult) && dmgResult == 77 && entity.takeDamageCalls == 1,
+          "LegacyStaticHeader TakeDamage");
+
+    bool healthResult = false;
+    Check(bridge.TakeHealth(&ent, 35.0f, EccoEntityOp::kDmgMedkitHeal, 120, &healthResult) && healthResult && entity.takeHealthCalls == 1 && entity.lastHealthCap == 120,
+          "LegacyStaticHeader TakeHealth");
+
+    bool armorResult = false;
+    Check(bridge.TakeArmor(&ent, 60.0f, EccoEntityOp::kDmgMedkitHeal, 180, &armorResult) && armorResult && entity.takeArmorCalls == 1 && entity.lastArmorCap == 180,
+          "LegacyStaticHeader TakeArmor");
+
+    bool isPlayer = false;
+    Check(bridge.IsPlayer(&ent, &isPlayer) && isPlayer, "LegacyStaticHeader IsPlayer true");
+    entity.playerFlag = false;
+    Check(bridge.IsPlayer(&ent, &isPlayer) && !isPlayer, "LegacyStaticHeader IsPlayer false");
+
+    Check(bridge.BeginRevive(&ent, 4.5f) && entity.beginReviveCalls == 1 && std::fabs(entity.lastRevive - 4.5f) < 0.001f,
+          "LegacyStaticHeader BeginRevive");
+
+    // 2. Verify LegacySvenBaseEntity's actual compiler-generated vtable slots match
+    //    svencoop-10257 gamedata slots (3, 20, 21, 22, 23, 55, 90 Win / 91 Linux).
+    mutil_funcs_t util{};
+    util.pfnResolveGameVFuncIndex               = &MockResolveSven10257Slots;
+    int                          fakeModuleBase = 1;
+    EccoEntityOp::EntityOpBridge gamedataBridge;
+    gamedataBridge.AcquireWithFactory(nullptr, &fakeModuleBase, &util);
+    Check(gamedataBridge.GetBackendKind() == EccoEntityOp::BackendKind::LegacyGamedata, "LegacyGamedata selected with svencoop-10257 slots");
+
+    entity.playerFlag = true;
+    Check(gamedataBridge.Precache(&ent) && entity.precacheCalls == 2, "slot 3 matches LegacySvenBaseEntity::Precache");
+    Check(gamedataBridge.TraceAttack(&ent, &ent.v, 2.0f, Vector(1.0f, 0.0f, 0.0f), &tr, 1) && entity.traceAttackCalls == 2, "slot 20 matches LegacySvenBaseEntity::TraceAttack");
+    Check(gamedataBridge.TakeDamage(&ent, nullptr, &ent.v, 5.0f, 0, &dmgResult) && dmgResult == 77 && entity.takeDamageCalls == 2, "slot 21 matches LegacySvenBaseEntity::TakeDamage");
+    Check(gamedataBridge.TakeHealth(&ent, 5.0f, 0, 0, &healthResult) && healthResult && entity.takeHealthCalls == 2, "slot 22 matches LegacySvenBaseEntity::TakeHealth");
+    Check(gamedataBridge.TakeArmor(&ent, 5.0f, 0, 0, &armorResult) && armorResult && entity.takeArmorCalls == 2, "slot 23 matches LegacySvenBaseEntity::TakeArmor");
+    Check(gamedataBridge.IsPlayer(&ent, &isPlayer) && isPlayer, "slot 55 matches LegacySvenBaseEntity::IsPlayer");
+    Check(gamedataBridge.BeginRevive(&ent, 1.5f) && entity.beginReviveCalls == 2, "slot 90/91 matches LegacySvenBaseEntity::BeginRevive");
+}
+
 void TestUnavailableBackend()
 {
     edict_t ent{};
@@ -390,8 +661,7 @@ void TestUnavailableBackend()
     ent.pvPrivateData = &dummy;
 
     EccoEntityOp::EntityOpBridge bridge;
-    bridge.AcquireWithFactory(nullptr, nullptr, nullptr);
-    Check(bridge.GetBackendKind() == EccoEntityOp::BackendKind::Unavailable, "reports Unavailable when neither host nor gamedata exists");
+    Check(bridge.GetBackendKind() == EccoEntityOp::BackendKind::Unavailable, "fresh bridge starts Unavailable");
     Check(!bridge.Precache(&ent), "Unavailable Precache returns false");
     Check(!bridge.TakeDamage(&ent, nullptr, nullptr, 10.0f, 0), "Unavailable TakeDamage returns false");
     Check(!bridge.TakeHealth(&ent, 10.0f, 0), "Unavailable TakeHealth returns false");
@@ -399,6 +669,11 @@ void TestUnavailableBackend()
     bool isPlayer = true;
     Check(!bridge.IsPlayer(&ent, &isPlayer) && !isPlayer, "Unavailable IsPlayer returns false");
     Check(!bridge.BeginRevive(&ent, 1.0f), "Unavailable BeginRevive returns false");
+
+    bridge.AcquireWithFactory(nullptr, nullptr, nullptr);
+    bridge.Reset();
+    Check(bridge.GetBackendKind() == EccoEntityOp::BackendKind::Unavailable, "Reset returns bridge to Unavailable");
+    Check(!bridge.Precache(&ent), "Reset bridge Precache returns false");
 }
 
 } // namespace
@@ -407,7 +682,9 @@ int main()
 {
     TestHostSvenCoop();
     TestHostGoldSrcWithSvenFallback();
+    TestHostGoldSrcWithoutGamedataDoesNotUseSvenStaticHeader();
     TestLegacyGamedataFallback();
+    TestLegacyStaticHeaderFallback();
     TestUnavailableBackend();
     std::puts("Ecco EntityOpBridge unit tests passed.");
     return 0;

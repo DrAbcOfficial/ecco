@@ -2,6 +2,8 @@
 
 #include <cstddef>
 
+#include "legacy_sven_entity.h"
+
 namespace EccoEntityOp
 {
 
@@ -55,6 +57,8 @@ const char* BackendKindName(BackendKind kind) noexcept
             return "host-goldsrc-entity-op";
         case BackendKind::LegacyGamedata:
             return "legacy-gamedata-vfunc";
+        case BackendKind::LegacyStaticHeader:
+            return "legacy-static-header";
         case BackendKind::Unavailable:
         default:
             return "unavailable";
@@ -136,6 +140,9 @@ void EntityOpBridge::AcquireWithFactory(CreateInterfaceFn createInterface, void*
             if (m_backend == BackendKind::Unavailable && m_slots.Any())
                 m_backend = BackendKind::LegacyGamedata;
         }
+
+        if (m_backend == BackendKind::Unavailable)
+            m_backend = BackendKind::LegacyStaticHeader;
     }
     else
     {
@@ -168,16 +175,27 @@ bool EntityOpBridge::Precache(edict_t* pent) const noexcept
         return true;
     }
 
-    if (!m_slots.precache.has_value())
-        return false;
+    if (m_slots.precache.has_value())
+    {
+        using Fn = void(ECCO_ENTITY_THISCALL*)(void* pThis);
+        auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.precache));
+        if (!fn)
+            return false;
 
-    using Fn = void(ECCO_ENTITY_THISCALL*)(void* pThis);
-    auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.precache));
-    if (!fn)
-        return false;
+        fn(pent->pvPrivateData);
+        return true;
+    }
 
-    fn(pent->pvPrivateData);
-    return true;
+    if constexpr (kAllowLegacyVFuncFallback)
+    {
+        if (m_backend == BackendKind::LegacyGamedata || m_backend == BackendKind::LegacyStaticHeader)
+        {
+            static_cast<LegacySvenBaseEntity*>(pent->pvPrivateData)->Precache();
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool EntityOpBridge::TraceAttack(edict_t* pent, entvars_t* attacker, float damage, Vector direction, TraceResult* traceResult, int bitsDamageType) const noexcept
@@ -192,16 +210,27 @@ bool EntityOpBridge::TraceAttack(edict_t* pent, entvars_t* attacker, float damag
         return true;
     }
 
-    if (!m_slots.traceAttack.has_value())
-        return false;
+    if (m_slots.traceAttack.has_value())
+    {
+        using Fn = void(ECCO_ENTITY_THISCALL*)(void* pThis, entvars_t* pevAttacker, float flDamage, Vector vecDir, TraceResult* traceResult, int bitsDamageType);
+        auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.traceAttack));
+        if (!fn)
+            return false;
 
-    using Fn = void(ECCO_ENTITY_THISCALL*)(void* pThis, entvars_t* pevAttacker, float flDamage, Vector vecDir, TraceResult* traceResult, int bitsDamageType);
-    auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.traceAttack));
-    if (!fn)
-        return false;
+        fn(pent->pvPrivateData, attacker, damage, direction, traceResult, bitsDamageType);
+        return true;
+    }
 
-    fn(pent->pvPrivateData, attacker, damage, direction, traceResult, bitsDamageType);
-    return true;
+    if constexpr (kAllowLegacyVFuncFallback)
+    {
+        if (m_backend == BackendKind::LegacyGamedata || m_backend == BackendKind::LegacyStaticHeader)
+        {
+            static_cast<LegacySvenBaseEntity*>(pent->pvPrivateData)->TraceAttack(attacker, damage, direction, traceResult, bitsDamageType);
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool EntityOpBridge::TakeDamage(edict_t* pent, entvars_t* inflictor, entvars_t* attacker, float damage, int bitsDamageType, int* outResult) const noexcept
@@ -217,18 +246,31 @@ bool EntityOpBridge::TakeDamage(edict_t* pent, entvars_t* inflictor, entvars_t* 
         return true;
     }
 
-    if (!m_slots.takeDamage.has_value())
-        return false;
+    if (m_slots.takeDamage.has_value())
+    {
+        using Fn = int(ECCO_ENTITY_THISCALL*)(void* pThis, entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType);
+        auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.takeDamage));
+        if (!fn)
+            return false;
 
-    using Fn = int(ECCO_ENTITY_THISCALL*)(void* pThis, entvars_t* pevInflictor, entvars_t* pevAttacker, float flDamage, int bitsDamageType);
-    auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.takeDamage));
-    if (!fn)
-        return false;
+        const int result = fn(pent->pvPrivateData, inflictor, attacker, damage, bitsDamageType);
+        if (outResult)
+            *outResult = result;
+        return true;
+    }
 
-    const int result = fn(pent->pvPrivateData, inflictor, attacker, damage, bitsDamageType);
-    if (outResult)
-        *outResult = result;
-    return true;
+    if constexpr (kAllowLegacyVFuncFallback)
+    {
+        if (m_backend == BackendKind::LegacyGamedata || m_backend == BackendKind::LegacyStaticHeader)
+        {
+            const int result = static_cast<LegacySvenBaseEntity*>(pent->pvPrivateData)->TakeDamage(inflictor, attacker, damage, bitsDamageType);
+            if (outResult)
+                *outResult = result;
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool EntityOpBridge::TakeHealth(edict_t* pent, float health, int bitsDamageType, int healthCap, bool* outResult) const noexcept
@@ -252,18 +294,31 @@ bool EntityOpBridge::TakeHealth(edict_t* pent, float health, int bitsDamageType,
         return true;
     }
 
-    if (!m_slots.takeHealth.has_value())
-        return false;
+    if (m_slots.takeHealth.has_value())
+    {
+        using Fn = bool(ECCO_ENTITY_THISCALL*)(void* pThis, float flHealth, int bitsDamageType, int healthCap);
+        auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.takeHealth));
+        if (!fn)
+            return false;
 
-    using Fn = bool(ECCO_ENTITY_THISCALL*)(void* pThis, float flHealth, int bitsDamageType, int healthCap);
-    auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.takeHealth));
-    if (!fn)
-        return false;
+        const bool result = fn(pent->pvPrivateData, health, bitsDamageType, healthCap);
+        if (outResult)
+            *outResult = result;
+        return true;
+    }
 
-    const bool result = fn(pent->pvPrivateData, health, bitsDamageType, healthCap);
-    if (outResult)
-        *outResult = result;
-    return true;
+    if constexpr (kAllowLegacyVFuncFallback)
+    {
+        if (m_backend == BackendKind::LegacyGamedata || m_backend == BackendKind::LegacyStaticHeader)
+        {
+            const bool result = static_cast<LegacySvenBaseEntity*>(pent->pvPrivateData)->TakeHealth(health, bitsDamageType, healthCap);
+            if (outResult)
+                *outResult = result;
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool EntityOpBridge::TakeArmor(edict_t* pent, float armor, int bitsDamageType, int armorCap, bool* outResult) const noexcept
@@ -279,18 +334,31 @@ bool EntityOpBridge::TakeArmor(edict_t* pent, float armor, int bitsDamageType, i
         return true;
     }
 
-    if (!m_slots.takeArmor.has_value())
-        return false;
+    if (m_slots.takeArmor.has_value())
+    {
+        using Fn = bool(ECCO_ENTITY_THISCALL*)(void* pThis, float flArmor, int bitsDamageType, int armorCap);
+        auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.takeArmor));
+        if (!fn)
+            return false;
 
-    using Fn = bool(ECCO_ENTITY_THISCALL*)(void* pThis, float flArmor, int bitsDamageType, int armorCap);
-    auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.takeArmor));
-    if (!fn)
-        return false;
+        const bool result = fn(pent->pvPrivateData, armor, bitsDamageType, armorCap);
+        if (outResult)
+            *outResult = result;
+        return true;
+    }
 
-    const bool result = fn(pent->pvPrivateData, armor, bitsDamageType, armorCap);
-    if (outResult)
-        *outResult = result;
-    return true;
+    if constexpr (kAllowLegacyVFuncFallback)
+    {
+        if (m_backend == BackendKind::LegacyGamedata || m_backend == BackendKind::LegacyStaticHeader)
+        {
+            const bool result = static_cast<LegacySvenBaseEntity*>(pent->pvPrivateData)->TakeArmor(armor, bitsDamageType, armorCap);
+            if (outResult)
+                *outResult = result;
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool EntityOpBridge::IsPlayer(const edict_t* pent, bool* outResult) const noexcept
@@ -308,16 +376,27 @@ bool EntityOpBridge::IsPlayer(const edict_t* pent, bool* outResult) const noexce
         return true;
     }
 
-    if (!m_slots.isPlayer.has_value())
-        return false;
+    if (m_slots.isPlayer.has_value())
+    {
+        using Fn = bool(ECCO_ENTITY_THISCALL*)(void* pThis);
+        auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.isPlayer));
+        if (!fn)
+            return false;
 
-    using Fn = bool(ECCO_ENTITY_THISCALL*)(void* pThis);
-    auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.isPlayer));
-    if (!fn)
-        return false;
+        *outResult = fn(pent->pvPrivateData);
+        return true;
+    }
 
-    *outResult = fn(pent->pvPrivateData);
-    return true;
+    if constexpr (kAllowLegacyVFuncFallback)
+    {
+        if (m_backend == BackendKind::LegacyGamedata || m_backend == BackendKind::LegacyStaticHeader)
+        {
+            *outResult = static_cast<LegacySvenBaseEntity*>(pent->pvPrivateData)->IsPlayer();
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool EntityOpBridge::BeginRevive(edict_t* pent, float timeUntilRevive) const noexcept
@@ -331,16 +410,27 @@ bool EntityOpBridge::BeginRevive(edict_t* pent, float timeUntilRevive) const noe
         return true;
     }
 
-    if (!m_slots.beginRevive.has_value())
-        return false;
+    if (m_slots.beginRevive.has_value())
+    {
+        using Fn = void(ECCO_ENTITY_THISCALL*)(void* pThis, float flTimeUntilRevive);
+        auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.beginRevive));
+        if (!fn)
+            return false;
 
-    using Fn = void(ECCO_ENTITY_THISCALL*)(void* pThis, float flTimeUntilRevive);
-    auto fn  = reinterpret_cast<Fn>(ResolveVTableEntry(pent->pvPrivateData, *m_slots.beginRevive));
-    if (!fn)
-        return false;
+        fn(pent->pvPrivateData, timeUntilRevive);
+        return true;
+    }
 
-    fn(pent->pvPrivateData, timeUntilRevive);
-    return true;
+    if constexpr (kAllowLegacyVFuncFallback)
+    {
+        if (m_backend == BackendKind::LegacyGamedata || m_backend == BackendKind::LegacyStaticHeader)
+        {
+            static_cast<LegacySvenBaseEntity*>(pent->pvPrivateData)->BeginRevive(timeUntilRevive);
+            return true;
+        }
+    }
+
+    return false;
 }
 
 EntityOpBridge& GetEntityOpBridge() noexcept
