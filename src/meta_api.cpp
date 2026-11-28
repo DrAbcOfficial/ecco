@@ -150,6 +150,10 @@ C_DLLEXPORT int Meta_Attach(PLUG_LOADTIME /* now */,
     // Load all plugins
     LoadPlugins();
     CallPluginQuery();
+    // Metamod checks PT_NEVER before it honors forced unload or reload,
+    // so Ecco keeps running instead of retiring until the server restarts.
+    if (!CanUnloadPlugins(false))
+        Plugin_info.unloadable = PT_NEVER;
     return TRUE;
 }
 

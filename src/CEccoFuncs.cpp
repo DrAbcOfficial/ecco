@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstring>
 #include <vector>
 #include "menu/executor/CBaseEccoExecutor.h"
 
@@ -76,7 +78,19 @@ void CEccoFuncs::RemoveHook(Hook_Type type, void* func)
 
 void CEccoFuncs::GetTranslation(edict_t* pent, const char* code, char* dest)
 {
-    strcpy(dest, ::GetTranslation(pent, std::string(code)).c_str());
+    GetTranslationEx(pent, code, dest, ECCO_LEGACY_TRANSLATION_SIZE);
+}
+
+size_t CEccoFuncs::GetTranslationEx(edict_t* pent, const char* code, char* dest, size_t dest_size)
+{
+    const std::string text = ::GetTranslation(pent, std::string(code));
+    if (dest && dest_size > 0)
+    {
+        const size_t copied = (std::min)(text.size(), dest_size - 1);
+        memcpy(dest, text.data(), copied);
+        dest[copied] = '\0';
+    }
+    return text.size();
 }
 
 CEccoFuncs g_pEccoFuncs;

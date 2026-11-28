@@ -112,7 +112,7 @@ edict_t* PrivateToEdict(void* PrivateData)
 void PrecacheOther(const char* szClassname)
 {
     edict_t* pent;
-    pent = CREATE_NAMED_ENTITY(MAKE_STRING(szClassname));
+    pent = CREATE_NAMED_ENTITY(ALLOC_STRING(szClassname));
     if (FNullEnt(pent))
     {
         ALERT(at_console, "NULL Ent in PrecacheOther\n");

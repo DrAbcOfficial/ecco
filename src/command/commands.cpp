@@ -151,7 +151,7 @@ static CEccoServerCommand                                   list_plugins("listpl
     }
     for (auto& str : buffers)
     {
-        LOG_CONSOLE(PLID, str.c_str());
+        LOG_CONSOLE(PLID, "%s", str.c_str());
     }
     return true;
 });
@@ -160,19 +160,19 @@ static CEccoServerCommand                                   dump_tcldocs("dump_t
     auto                            buffers = GetTCLCommandsDoc();
     for (auto& str : buffers)
     {
-        LOG_CONSOLE(PLID, str.c_str());
+        LOG_CONSOLE(PLID, "%s", str.c_str());
     }
     return true;
 });
 extern std::unordered_map<std::string, CEccoServerCommand*> s_mapRegistedServerCmdMap;
 static CEccoServerCommand                                   help_s("help", "list all commands", [](CEccoServerCommand* pThis, const std::vector<std::string>& args) -> bool {
     std::string buffer = std::format(HELP_FORMAT, "Command", "Description", "Usage");
-    LOG_CONSOLE(PLID, buffer.c_str());
+    LOG_CONSOLE(PLID, "%s", buffer.c_str());
     for (auto& cmd : s_mapRegistedServerCmdMap)
     {
         auto& item = cmd.second;
         buffer     = std::format(HELP_FORMAT, item->m_szCmd, item->m_szDescription, item->GetUsage());
-        LOG_CONSOLE(PLID, buffer.c_str());
+        LOG_CONSOLE(PLID, "%s", buffer.c_str());
     }
     return true;
 });
