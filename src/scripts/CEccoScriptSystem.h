@@ -6,8 +6,11 @@ class CEccoScriptSystem : public IEccoScriptSystem
 {
 public:
     CEccoScriptSystem();
+    ~CEccoScriptSystem();
 
     void Reset();
+    bool IsActive() const;
+    void BeginShutdown();
 
 private:
     void       ReregisterCommands();

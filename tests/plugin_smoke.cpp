@@ -212,6 +212,8 @@ int main(int argc, char** argv)
         Check(nullptr != engHooks.pfnRegUserMsg, "publish post RegUserMsg hook");
 
         Check(TRUE == detach(PT_STARTUP, PNL_PLUGIN), "detach Ecco cleanly");
+        Check(TRUE == attach(PT_STARTUP, &functions, &globals, &game), "reattach Ecco after destroying the Tcl interpreter");
+        Check(TRUE == detach(PT_STARTUP, PNL_PLUGIN), "detach reattached Ecco cleanly");
     }
 
     CloseLibrary(handle);

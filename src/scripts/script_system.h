@@ -15,6 +15,9 @@ extern void               ResetEccoScriptItems();
 extern bool               LoadEccoScriptItems();
 extern void               PrecacheAllScriptItems();
 extern IEccoScriptSystem* GetEccoScriptSystem();
+extern bool               IsScriptSystemActive();
+extern void               BeginScriptSystemShutdown();
+extern void               ShutdownScriptSystem();
 
 extern std::vector<CEccoScriptItem*> g_aryEccoScriptItems;
 

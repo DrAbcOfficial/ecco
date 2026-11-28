@@ -29,3 +29,8 @@ extern plugin_info_t* gpPlugin_info; // master plugin info
 #define MPLID gpPlugin_info
 
 ECCO_API IEccoPlugin* GetEccoPluginInstance();
+
+// Optional extension export. The text remains valid for the duration of the receiver call.
+using EccoTranslationReceiver  = void (*)(const char* text, size_t length, void* userData);
+using EccoTranslationLookup    = void (*)(edict_t* player, const char* key, EccoTranslationReceiver receiver, void* userData);
+using EccoSetTranslationLookup = void (*)(EccoTranslationLookup lookup);

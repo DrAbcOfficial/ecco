@@ -10,6 +10,7 @@ extern void RemoveHook(Hook_Type type, void* func);
 
 extern void LoadPlugins();
 extern void UnloadPlugins();
+extern bool CanUnloadPlugins(bool forced);
 
 extern void CallPluginQuery();
 extern void CallPluginInit();

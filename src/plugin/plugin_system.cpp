@@ -1,18 +1,28 @@
 #include <vector>
 #include <filesystem>
 
+#include "api/EccoObjectGeneration.h"
 #include "api/IEccoPlugin.h"
 #include "scripts/script_system.h"
 #include "scripts/CEccoScriptSystem.h"
 #include "CEccoFuncs.h"
+#include "lang/lang.h"
 
 #include "plugin_system.h"
 
 #include "meta_utility.h"
+#include "menu/executor/CBaseEccoExecutor.h"
+#include "storage/CPlayerStorageItem.h"
 
 
 std::vector<IEccoPlugin*> g_aryPlugins;
 static std::vector<void*> g_aryPluginHandles;
+
+static void LookupTranslation(edict_t* player, const char* key, EccoTranslationReceiver receiver, void* userData)
+{
+    const auto text = GetTranslation(player, key);
+    receiver(text.data(), text.size(), userData);
+}
 
 void CallPluginQuery()
 {
@@ -78,8 +88,30 @@ void LoadPlugins()
             IEccoPlugin* plugin = GetEccoPluginInstance();
             if (plugin)
             {
+#ifdef _WIN32
+                auto setTranslationLookup = reinterpret_cast<EccoSetTranslationLookup>(
+                    GetProcAddress(static_cast<HMODULE>(handle), "SetEccoTranslationLookup"));
+#else
+                auto setTranslationLookup = reinterpret_cast<EccoSetTranslationLookup>(
+                    dlsym(handle, "SetEccoTranslationLookup"));
+#endif
+                if (setTranslationLookup)
+                    setTranslationLookup(&LookupTranslation);
                 g_aryPlugins.push_back(plugin);
                 g_aryPluginHandles.push_back(handle);
+#ifdef _WIN32
+                auto setObjectGenerations = reinterpret_cast<EccoSetObjectGenerations>(
+                    GetProcAddress(static_cast<HMODULE>(handle), "SetEccoObjectGenerations"));
+#else
+                auto setObjectGenerations = reinterpret_cast<EccoSetObjectGenerations>(
+                    dlsym(handle, "SetEccoObjectGenerations"));
+#endif
+                if (setObjectGenerations)
+                {
+                    setObjectGenerations(
+                        [](const IPlayerStorageItem* item) { return static_cast<const CPlayerStorageItem*>(item)->GetScriptGeneration(); },
+                        [](const IEccoBaseExcutor* menu) { return static_cast<const CBaseEccoExecutor*>(menu)->GetScriptGeneration(); });
+                }
                 continue;
             }
         }
@@ -91,13 +123,32 @@ void LoadPlugins()
     }
 }
 
+bool CanUnloadPlugins(bool forced)
+{
+    using CanUnload = bool (*)(bool);
+    bool canUnload  = true;
+    for (void* handle : g_aryPluginHandles)
+    {
+#ifdef _WIN32
+        auto check = reinterpret_cast<CanUnload>(GetProcAddress(static_cast<HMODULE>(handle), "EccoExtensionCanUnload"));
+#else
+        auto check = reinterpret_cast<CanUnload>(dlsym(handle, "EccoExtensionCanUnload"));
+#endif
+        if (check && !check(forced))
+            canUnload = false;
+    }
+    return canUnload;
+}
+
 void UnloadPlugins()
 {
+    BeginScriptSystemShutdown();
     for (IEccoPlugin* plugin : g_aryPlugins)
     {
         plugin->Shutdown();
     }
     g_aryPlugins.clear();
+    ShutdownScriptSystem();
     for (void* handle : g_aryPluginHandles)
     {
 #ifdef _WIN32

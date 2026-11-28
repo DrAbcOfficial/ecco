@@ -21,6 +21,28 @@ void InitializeScriptSystem()
     g_ScriptSystem = new CEccoScriptSystem();
 }
 
+bool IsScriptSystemActive()
+{
+    return g_ScriptSystem && g_ScriptSystem->IsActive();
+}
+
+void BeginScriptSystemShutdown()
+{
+    if (g_ScriptSystem)
+        g_ScriptSystem->BeginShutdown();
+}
+
+void ShutdownScriptSystem()
+{
+    if (!g_ScriptSystem)
+        return;
+
+    delete g_ScriptSystem;
+    g_ScriptSystem = nullptr;
+    // Tcl owns resources beyond the interpreter, including the Win32 notifier class.
+    Tcl_Finalize();
+}
+
 IEccoScriptSystem::Result EvalScriptContent(edict_t* caller, CEccoScriptExecutor* pexcuter)
 {
     g_ScriptSystem->ResetEnviroment();

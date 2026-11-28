@@ -1,6 +1,7 @@
 #include <format>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <sstream>
@@ -17,8 +18,11 @@
 #include "meta_utility.h"
 
 static Tcl_Interp* s_pTclinterp          = nullptr;
+static bool        s_acceptingCommands   = false;
 static char        s_szLibpath[MAX_PATH] = {0};
 static char        s_szPkgpath[MAX_PATH] = {0};
+
+struct CScriptCommandBinding;
 
 class CScriptCmd
 {
@@ -26,17 +30,42 @@ public:
     std::string                                   name;
     std::string                                   description;
     IEccoScriptSystem*                            interface;
-    const char*                                   symbol;
+    std::string                                   symbol;
     std::vector<IEccoScriptSystem::ScriptArgType> required_args;
     size_t                                        min_args = 0;
     std::string                                   args_str;
     IEccoScriptSystem::fnFunc                     callback;
     void*                                         user_args;
+    CScriptCommandBinding*                        binding = nullptr;
+};
+
+struct CScriptCommandBinding
+{
+    std::shared_ptr<CScriptCmd> command;
+    Tcl_Interp*                 interp;
+    Tcl_Command                 token;
 };
 
 //以命令名内容为 key（不要用 const char* 裸指针做 key：指针比较会让
 //RemoveCommand 无法按名命中，调用方传临时缓冲时 key 还会悬垂）
-static std::map<std::string, CScriptCmd*> s_mapCommands{};
+static std::map<std::string, std::shared_ptr<CScriptCmd>> s_mapCommands{};
+
+static void BindScriptCommand(Tcl_Interp* interp, const std::shared_ptr<CScriptCmd>& cmd, Tcl_CmdProc* handler)
+{
+    auto binding   = std::make_unique<CScriptCommandBinding>(CScriptCommandBinding{cmd, interp, nullptr});
+    binding->token = Tcl_CreateCommand(interp, cmd->name.c_str(), handler, binding.get(), [](ClientData data) {
+        std::unique_ptr<CScriptCommandBinding> removed(static_cast<CScriptCommandBinding*>(data));
+        if (removed->command->binding == removed.get())
+            removed->command->binding = nullptr;
+    });
+    if (!binding->token)
+        return;
+
+    cmd->binding       = binding.release();
+    const auto current = s_mapCommands.find(cmd->name);
+    if (current == s_mapCommands.end() || current->second != cmd)
+        Tcl_DeleteCommandFromToken(interp, cmd->binding->token);
+}
 
 std::vector<std::string> GetTCLCommandsDoc()
 {
@@ -55,7 +84,8 @@ CEccoScriptSystem::CEccoScriptSystem()
 {
     if (s_pTclinterp)
         Tcl_DeleteInterp(s_pTclinterp);
-    s_pTclinterp = Tcl_CreateInterp();
+    s_pTclinterp        = Tcl_CreateInterp();
+    s_acceptingCommands = true;
 
     auto tclPath = std::filesystem::path(EccoMetaUtility::GetGameDir());
     tclPath /= "addons/ecco/tcl";
@@ -87,6 +117,25 @@ CEccoScriptSystem::CEccoScriptSystem()
     {
         LOG_ERROR(PLID, "Tcl set utf-8 encoding failed!\n%s", Tcl_GetStringResult(s_pTclinterp));
     }
+}
+
+CEccoScriptSystem::~CEccoScriptSystem()
+{
+    BeginShutdown();
+    while (!s_mapCommands.empty())
+        RemoveCommand(s_mapCommands.begin()->first.c_str());
+    Tcl_DeleteInterp(s_pTclinterp);
+    s_pTclinterp = nullptr;
+}
+
+bool CEccoScriptSystem::IsActive() const
+{
+    return s_pTclinterp && Tcl_InterpActive(s_pTclinterp);
+}
+
+void CEccoScriptSystem::BeginShutdown()
+{
+    s_acceptingCommands = false;
 }
 
 void CEccoScriptSystem::Reset()
@@ -134,8 +183,11 @@ void CEccoScriptSystem::Reset()
 // TCL命令处理器 - 公共逻辑提取
 int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* interp, int argc, const char* argv[])
 {
-    CScriptCmd*  cmd        = static_cast<CScriptCmd*>(clientData);
+    const auto   cmd        = static_cast<CScriptCommandBinding*>(clientData)->command;
     const size_t given_args = static_cast<size_t>(argc - 1);
+    if (!s_acceptingCommands)
+        return TCL_ERROR;
+
     if (given_args < cmd->min_args || given_args > cmd->required_args.size())
     {
         Tcl_SetErrorCode(s_pTclinterp, "arguments count not match", nullptr);
@@ -244,15 +296,18 @@ int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* inte
 
 void CEccoScriptSystem::ReregisterCommands()
 {
-    for (const auto& [name, cmd] : s_mapCommands)
+    const auto commands = s_mapCommands;
+    for (const auto& [name, cmd] : commands)
     {
-        Tcl_CreateCommand(s_pTclinterp, name.c_str(), TclCommandHandler, cmd, nullptr);
+        const auto it = s_mapCommands.find(name);
+        if (it != s_mapCommands.end() && it->second == cmd)
+            BindScriptCommand(s_pTclinterp, cmd, TclCommandHandler);
     }
 }
 
 void CEccoScriptSystem::CreateCommand(const char* name, const char* symbol, const char* description, fnFunc callback, void* user_args)
 {
-    CScriptCmd* cmd  = new CScriptCmd();
+    auto cmd         = std::make_shared<CScriptCmd>();
     cmd->interface   = this;
     cmd->name        = name;
     cmd->description = description;
@@ -296,29 +351,23 @@ void CEccoScriptSystem::CreateCommand(const char* name, const char* symbol, cons
         else
         {
             LOG_DEVELOPER(PLID, "Unknown script command argument type: %s in command %s", s.c_str(), name);
-            delete cmd;
             return;
         }
     }
 
-    //同名命令重复注册时先移除旧条目，避免旧 CScriptCmd 泄漏
-    auto it = s_mapCommands.find(name);
-    if (it != s_mapCommands.end())
-    {
-        delete it->second;
-        s_mapCommands.erase(it);
-    }
-    Tcl_CreateCommand(s_pTclinterp, name, TclCommandHandler, cmd, nullptr);
-    s_mapCommands.emplace(name, cmd);
+    RemoveCommand(cmd->name.c_str());
+    if (s_mapCommands.emplace(cmd->name, cmd).second)
+        BindScriptCommand(s_pTclinterp, cmd, TclCommandHandler);
 }
 void CEccoScriptSystem::RemoveCommand(const char* name)
 {
     auto it = s_mapCommands.find(name);
     if (it != s_mapCommands.end())
     {
-        Tcl_DeleteCommand(s_pTclinterp, name);
-        delete it->second;
+        const auto cmd = it->second;
         s_mapCommands.erase(it);
+        if (const auto binding = cmd->binding)
+            Tcl_DeleteCommandFromToken(binding->interp, binding->token);
     }
 }
 CEccoScriptSystem::Result CEccoScriptSystem::Eval(const char* content)
