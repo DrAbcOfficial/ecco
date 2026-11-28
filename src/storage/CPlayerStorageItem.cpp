@@ -1,8 +1,12 @@
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <climits>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 #include "CPlayerStorageItem.h"
 #include "ScopedFile.h"
@@ -24,15 +28,106 @@ constexpr unsigned long long kKnownStorageFlagsMask =
     static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_SERIES_END) |
     static_cast<unsigned long long>(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT);
 
+std::atomic<std::uint64_t> s_tempFileSeq{0};
+
 bool HasNullTerminator(const char* buffer, size_t size)
 {
     return std::memchr(buffer, '\0', size) != nullptr;
+}
+
+std::int64_t SaturatingAddInt64(std::int64_t base, std::int64_t delta)
+{
+    if (delta > 0 && base > (std::numeric_limits<std::int64_t>::max)() - delta)
+        return (std::numeric_limits<std::int64_t>::max)();
+    if (delta < 0 && base < (std::numeric_limits<std::int64_t>::min)() - delta)
+        return (std::numeric_limits<std::int64_t>::min)();
+    return base + delta;
+}
+
+// 在浮点域完成有限性与目标范围检查后再转换，避免超大倍率或非有限数转整数触发未定义行为。
+std::int64_t SafeDoubleToInt64Clamped(double value, std::int64_t minVal, std::int64_t maxVal)
+{
+    if (std::isnan(value))
+        return 0;
+    if (value >= static_cast<double>(maxVal))
+        return maxVal;
+    if (value <= static_cast<double>(minVal))
+        return minVal;
+    return static_cast<std::int64_t>(value);
 }
 } // namespace
 
 int CPlayerStorageItem::ClampCredits(std::int64_t credits)
 {
     return static_cast<int>(std::clamp<std::int64_t>(credits, kMinCredits, kMaxCredits));
+}
+
+bool CPlayerStorageItem::WriteSaveDataAtomically(const std::string& path, const save_data_t& data)
+{
+    if (path.empty())
+    {
+        LOG_ERROR(PLID, "Failed to save player storage: storage path is empty");
+        return false;
+    }
+
+    const std::filesystem::path targetPath(path);
+    std::error_code             ec;
+    if (targetPath.has_parent_path())
+    {
+        std::filesystem::create_directories(targetPath.parent_path(), ec);
+        if (ec)
+        {
+            LOG_ERROR(PLID, "Failed to create storage directory for '%s': %s", path.c_str(), ec.message().c_str());
+            return false;
+        }
+    }
+
+    const std::filesystem::path tempPath(path + ".tmp." + std::to_string(++s_tempFileSeq));
+    {
+        errno = 0;
+        ScopedFileWrite file(tempPath.string(), std::ios::binary | std::ios::trunc);
+        if (!file.is_open())
+        {
+            LOG_ERROR(PLID, "Failed to open temporary player storage '%s' for writing: %s", tempPath.string().c_str(), std::strerror(errno));
+            return false;
+        }
+
+        file.get().write(reinterpret_cast<const char*>(&data), sizeof(data));
+        file.get().flush();
+        const bool writeOk = file.good();
+        file.get().close();
+        const bool closeOk = !file.get().fail() && !file.get().bad();
+        if (!writeOk || !closeOk)
+        {
+            const int writeErr = errno;
+            LOG_ERROR(PLID, "Failed to write temporary player storage '%s': %s", tempPath.string().c_str(), std::strerror(writeErr));
+            std::error_code removeEc;
+            std::filesystem::remove(tempPath, removeEc);
+            return false;
+        }
+    }
+
+#ifdef _WIN32
+    if (!MoveFileExW(tempPath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        const DWORD lastError = GetLastError();
+        LOG_ERROR(PLID, "Failed to replace player storage '%s' atomically (Win32 error %lu)", path.c_str(), static_cast<unsigned long>(lastError));
+        std::error_code removeEc;
+        std::filesystem::remove(tempPath, removeEc);
+        return false;
+    }
+#else
+    std::error_code renameEc;
+    std::filesystem::rename(tempPath, targetPath, renameEc);
+    if (renameEc)
+    {
+        LOG_ERROR(PLID, "Failed to replace player storage '%s' atomically: %s", path.c_str(), renameEc.message().c_str());
+        std::error_code removeEc;
+        std::filesystem::remove(tempPath, removeEc);
+        return false;
+    }
+#endif
+    return true;
 }
 
 void CPlayerStorageItem::ResetToDefaultState(const std::string& steamId, int startScore)
@@ -45,7 +140,31 @@ void CPlayerStorageItem::ResetToDefaultState(const std::string& steamId, int sta
     m_saveData.Flags                                   = static_cast<unsigned long long>(STORAGE_FLAGS::NONE);
 }
 
-CPlayerStorageItem::CPlayerStorageItem(edict_t* pent) : m_iScore(0), m_pPlayer(pent)
+void CPlayerStorageItem::ApplyPostLoadResetIfNeeded(int startScore)
+{
+    extern bool g_bIsSeriesMap;
+    // 检查是否应该重置分数
+    // 如果有 DELETE_WHEN_SERIES_END 标志但当前不是系列图，说明系列图已结束，应该重置
+    const bool shouldResetScore =
+        (TestFlags(STORAGE_FLAGS::DELETE_WHEN_SERIES_END) && !g_bIsSeriesMap) ||
+        (TestFlags(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT));
+    if (!shouldResetScore)
+        return;
+
+    SetCredits(startScore);
+    // 重置分数后清除 DELETE_WHEN_SERIES_END 标志，避免重复重置
+    if (TestFlags(STORAGE_FLAGS::DELETE_WHEN_SERIES_END) && !g_bIsSeriesMap)
+    {
+        SetFlags(STORAGE_FLAGS::DELETE_WHEN_SERIES_END, false);
+    }
+    // 如果重置了分数，也需要清除 DELETE_WHEN_DISCONNECT 标志
+    if (TestFlags(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT))
+    {
+        SetFlags(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT, false);
+    }
+}
+
+CPlayerStorageItem::CPlayerStorageItem(edict_t* pent, const PendingSaveSnapshot* pendingSnapshot) : m_iScore(0), m_pPlayer(pent)
 {
     if (!pent)
         return;
@@ -62,40 +181,43 @@ CPlayerStorageItem::CPlayerStorageItem(edict_t* pent) : m_iScore(0), m_pPlayer(p
         std::filesystem::create_directories(storagePath, ec);
     }
     storagePath /= m_saveData.SteamId;
-    m_szStoragePath       = storagePath.string();
-    const bool fileExists = std::filesystem::exists(m_szStoragePath);
-    if (fileExists && ReadData())
+    m_szStoragePath = storagePath.string();
+
+    if (pendingSnapshot)
     {
-        extern bool g_bIsSeriesMap;
-        // 检查是否应该重置分数
-        // 如果有 DELETE_WHEN_SERIES_END 标志但当前不是系列图，说明系列图已结束，应该重置
-        const bool shouldResetScore =
-            (TestFlags(STORAGE_FLAGS::DELETE_WHEN_SERIES_END) && !g_bIsSeriesMap) ||
-            (TestFlags(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT));
-        if (shouldResetScore)
+        m_saveData         = pendingSnapshot->data;
+        m_saveData.Credits = ClampCredits(m_saveData.Credits);
+        if (m_saveData.SteamId[0] == '\0')
         {
-            SetCredits(startScore);
-            // 重置分数后清除 DELETE_WHEN_SERIES_END 标志，避免重复重置
-            if (TestFlags(STORAGE_FLAGS::DELETE_WHEN_SERIES_END) && !g_bIsSeriesMap)
-            {
-                SetFlags(STORAGE_FLAGS::DELETE_WHEN_SERIES_END, false);
-            }
-            // 如果重置了分数，也需要清除 DELETE_WHEN_DISCONNECT 标志
-            if (TestFlags(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT))
-            {
-                SetFlags(STORAGE_FLAGS::DELETE_WHEN_DISCONNECT, false);
-            }
+            strncpy(m_saveData.SteamId, steamId.c_str(), sizeof(m_saveData.SteamId) - 1);
+            m_saveData.SteamId[sizeof(m_saveData.SteamId) - 1] = '\0';
         }
+        ApplyPostLoadResetIfNeeded(startScore);
+        FlagSelf();
+        m_bDirty = true;
+        SaveData();
+        return;
+    }
+
+    const ReadResult readResult = ReadData();
+    if (readResult == ReadResult::Ok)
+    {
+        ApplyPostLoadResetIfNeeded(startScore);
         FlagSelf();
         // 更新后的标志需要保存
         SaveData();
     }
+    else if (readResult == ReadResult::IoError)
+    {
+        // 读取发生 I/O 失败时保留原文件，阻止用默认状态覆盖磁盘上的有效存档，待恢复可读后重试。
+        ResetToDefaultState(steamId, startScore);
+        m_bReadFailed = true;
+        m_bDirty      = false;
+    }
     else
     {
-        if (fileExists)
-        {
-            ResetToDefaultState(steamId, startScore);
-        }
+        // 文件不存在或内容校验损坏：使用默认新玩家状态并落盘。
+        ResetToDefaultState(steamId, startScore);
         FlagSelf();
         SaveData();
     }
@@ -116,44 +238,113 @@ const char* CPlayerStorageItem::GetName() const
     return STRING(VARS(m_pPlayer)->netname);
 }
 
+void CPlayerStorageItem::ApplyCredits(int targetCredits, bool isAbsoluteSet, std::int64_t delta)
+{
+    int clampedTarget = ClampCredits(targetCredits);
+    Call_OnPlayerCreditsChanged(this, m_saveData.Credits, clampedTarget);
+    const int finalCredits = ClampCredits(clampedTarget);
+    if (m_bReadFailed)
+    {
+        if (isAbsoluteSet)
+        {
+            m_bDeferredCreditsSet   = true;
+            m_iDeferredCreditsDelta = 0;
+        }
+        else if (!m_bDeferredCreditsSet)
+        {
+            const std::int64_t effectiveDelta = static_cast<std::int64_t>(finalCredits) - static_cast<std::int64_t>(m_saveData.Credits);
+            m_iDeferredCreditsDelta           = SaturatingAddInt64(m_iDeferredCreditsDelta, (clampedTarget == ClampCredits(targetCredits)) ? delta : effectiveDelta);
+        }
+    }
+    m_saveData.Credits = finalCredits;
+    MarkDirty();
+}
+
 void CPlayerStorageItem::SetCredits(int ulCredits)
 {
-    int targetCredits = ClampCredits(ulCredits);
-    Call_OnPlayerCreditsChanged(this, m_saveData.Credits, targetCredits);
-    m_saveData.Credits = ClampCredits(targetCredits);
-    MarkDirty();
+    ApplyCredits(ulCredits, true, 0);
 }
 
 void CPlayerStorageItem::AddCredits(int ulCredits)
 {
     const std::int64_t sum = static_cast<std::int64_t>(m_saveData.Credits) + static_cast<std::int64_t>(ulCredits);
-    SetCredits(ClampCredits(sum));
+    ApplyCredits(ClampCredits(sum), false, static_cast<std::int64_t>(ulCredits));
+}
+
+bool CPlayerStorageItem::TryResolvePendingRead()
+{
+    if (!m_bReadFailed)
+        return true;
+
+    const save_data_t localChanges = m_saveData;
+    const ReadResult  readResult   = ReadData();
+    if (readResult == ReadResult::IoError)
+    {
+        m_saveData = localChanges;
+        return false;
+    }
+
+    const int startScore = ClampCredits(GetEccoConfig()->PlayerStartScore);
+    if (readResult == ReadResult::Ok)
+    {
+        const bool         deferredCreditsSet   = m_bDeferredCreditsSet;
+        const std::int64_t deferredCreditsDelta = m_iDeferredCreditsDelta;
+        const bool         deferredLangSet      = m_bDeferredLangSet;
+        const bool         deferredAdminSet     = m_bDeferredAdminSet;
+
+        m_bReadFailed           = false;
+        m_bDeferredCreditsSet   = false;
+        m_iDeferredCreditsDelta = 0;
+        m_bDeferredLangSet      = false;
+        m_bDeferredAdminSet     = false;
+        m_bDirty                = false;
+
+        ApplyPostLoadResetIfNeeded(startScore);
+        if (deferredCreditsSet)
+        {
+            m_saveData.Credits = ClampCredits(localChanges.Credits);
+            m_bDirty           = true;
+        }
+        else if (deferredCreditsDelta != 0)
+        {
+            m_saveData.Credits = ClampCredits(static_cast<std::int64_t>(m_saveData.Credits) + deferredCreditsDelta);
+            m_bDirty           = true;
+        }
+        if (deferredLangSet)
+        {
+            memcpy(m_saveData.Lang, localChanges.Lang, sizeof(m_saveData.Lang));
+            m_bDirty = true;
+        }
+        if (deferredAdminSet)
+        {
+            m_saveData.Admin = localChanges.Admin;
+            m_bDirty         = true;
+        }
+        FlagSelf();
+        return true;
+    }
+
+    // 文件在重试时确认不存在或已损坏：保留当前内存状态并解除读错误阻塞。
+    m_saveData              = localChanges;
+    m_bReadFailed           = false;
+    m_bDeferredCreditsSet   = false;
+    m_iDeferredCreditsDelta = 0;
+    m_bDeferredLangSet      = false;
+    m_bDeferredAdminSet     = false;
+    m_bDirty                = true;
+    FlagSelf();
+    return true;
 }
 
 bool CPlayerStorageItem::TrySaveData()
 {
-    if (m_szStoragePath.empty())
+    if (m_bReadFailed && !TryResolvePendingRead())
     {
-        LOG_ERROR(PLID, "Failed to save player storage: storage path is empty");
         return false;
     }
 
-    errno = 0;
-    ScopedFileWrite file(m_szStoragePath, std::ios::binary | std::ios::trunc);
-    if (!file.is_open())
+    if (!WriteSaveDataAtomically(m_szStoragePath, m_saveData))
     {
-        LOG_ERROR(PLID, "Failed to open player storage '%s' for writing: %s", m_szStoragePath.c_str(), std::strerror(errno));
-        return false;
-    }
-
-    file.get().write(reinterpret_cast<const char*>(&m_saveData), sizeof(m_saveData));
-    file.get().flush();
-    const bool writeOk = file.good();
-    file.get().close();
-    const bool closeOk = !file.get().fail() && !file.get().bad();
-    if (!writeOk || !closeOk)
-    {
-        LOG_ERROR(PLID, "Failed to write player storage '%s': %s", m_szStoragePath.c_str(), std::strerror(errno));
         return false;
     }
 
@@ -165,6 +356,10 @@ bool CPlayerStorageItem::TrySaveData()
 
 void CPlayerStorageItem::SaveData()
 {
+    if (m_bReadFailed && !TryResolvePendingRead())
+    {
+        return;
+    }
     if (!TrySaveData())
     {
         m_bDirty = true;
@@ -190,17 +385,26 @@ void CPlayerStorageItem::ScoreToCredits(int newScore)
 {
     if (m_iScore == newScore)
         return;
-    int limit = GetEccoConfig()->MoneyLimitePerMap;
-    if (limit > 0 && m_iLastCredits >= limit)
+    const int limit = GetEccoConfig()->MoneyLimitePerMap;
+    if (limit > 0 && m_iLastCredits >= static_cast<std::int64_t>(limit))
         return;
-    const double delta = static_cast<double>(static_cast<std::int64_t>(newScore) - static_cast<std::int64_t>(m_iScore)) *
+
+    const double rawDelta = static_cast<double>(static_cast<std::int64_t>(newScore) - static_cast<std::int64_t>(m_iScore)) *
         static_cast<double>(GetEccoConfig()->ScoreToMoneyMultiplier);
-    int added = ClampCredits(static_cast<std::int64_t>(delta));
-    if (limit > 0 && static_cast<std::int64_t>(m_iLastCredits) + added > limit)
-        added = limit - m_iLastCredits;
+    std::int64_t added64 = SafeDoubleToInt64Clamped(rawDelta, INT_MIN, INT_MAX);
+    if (limit > 0)
+    {
+        const std::int64_t remaining = static_cast<std::int64_t>(limit) - m_iLastCredits;
+        if (remaining <= 0)
+            return;
+        if (added64 > remaining)
+            added64 = remaining;
+    }
+
+    int added = static_cast<int>(std::clamp<std::int64_t>(added64, INT_MIN, INT_MAX));
     Call_OnPlayerScoreToCredits(this, newScore, added);
     AddCredits(added);
-    m_iLastCredits = ClampCredits(static_cast<std::int64_t>(m_iLastCredits) + added);
+    m_iLastCredits = SaturatingAddInt64(m_iLastCredits, static_cast<std::int64_t>(added));
     m_iScore       = newScore;
 }
 
@@ -212,10 +416,11 @@ void CPlayerStorageItem::CleanLastCredits()
 
 void CPlayerStorageItem::FlagSelf()
 {
-    extern bool g_bIsSeriesMap;
-    const int   saveSet            = GetEccoConfig()->StorePlayerScore;
-    bool        deleteOnDisconnect = false;
-    bool        deleteOnSeriesEnd  = false;
+    if (m_bReadFailed)
+        return;
+    const int saveSet            = GetEccoConfig()->StorePlayerScore;
+    bool      deleteOnDisconnect = false;
+    bool      deleteOnSeriesEnd  = false;
     if (saveSet < 2)
     {
         if (saveSet <= 0)
@@ -254,6 +459,8 @@ void CPlayerStorageItem::SetLang(const char* lang)
     if (strncmp(m_saveData.Lang, nextLang, sizeof(m_saveData.Lang)) == 0)
         return;
     memcpy(m_saveData.Lang, nextLang, sizeof(m_saveData.Lang));
+    if (m_bReadFailed)
+        m_bDeferredLangSet = true;
     MarkDirty();
 }
 
@@ -272,6 +479,8 @@ void CPlayerStorageItem::SetAdminLevel(ADMIN_LEVEL level)
     if (m_saveData.Admin == clamped)
         return;
     m_saveData.Admin = clamped;
+    if (m_bReadFailed)
+        m_bDeferredAdminSet = true;
     MarkDirty();
 }
 
@@ -280,42 +489,80 @@ edict_t* CPlayerStorageItem::GetPlayer() const
     return m_pPlayer;
 }
 
-bool CPlayerStorageItem::ReadData()
+CPlayerStorageItem::ReadResult CPlayerStorageItem::ReadData()
 {
+    std::error_code statusEc;
+    const auto      status = std::filesystem::status(m_szStoragePath, statusEc);
+    if (statusEc)
+    {
+        if (statusEc == std::errc::no_such_file_or_directory)
+            return ReadResult::NotFound;
+        LOG_ERROR(PLID, "Failed to stat player storage '%s': %s", m_szStoragePath.c_str(), statusEc.message().c_str());
+        return ReadResult::IoError;
+    }
+    if (!std::filesystem::exists(status))
+    {
+        return ReadResult::NotFound;
+    }
+    if (std::filesystem::is_directory(status))
+    {
+        LOG_ERROR(PLID, "Player storage path '%s' is a directory, cannot read", m_szStoragePath.c_str());
+        return ReadResult::IoError;
+    }
+
+    errno = 0;
     ScopedFileRead file(m_szStoragePath);
     if (!file.is_open())
     {
-        LOG_ERROR(PLID, "Failed to open player storage '%s' for reading", m_szStoragePath.c_str());
-        return false;
+        if (errno == ENOENT)
+            return ReadResult::NotFound;
+        LOG_ERROR(PLID, "Failed to open player storage '%s' for reading: %s", m_szStoragePath.c_str(), std::strerror(errno));
+        return ReadResult::IoError;
     }
 
     save_data_t loaded{};
     file.get().read(reinterpret_cast<char*>(&loaded), sizeof(loaded));
-    if (file.gcount() != static_cast<std::streamsize>(sizeof(loaded)) || file.get().fail() ||
-        file.get().peek() != std::ifstream::traits_type::eof())
+    if (file.get().bad())
+    {
+        LOG_ERROR(PLID, "I/O error while reading player storage '%s'", m_szStoragePath.c_str());
+        return ReadResult::IoError;
+    }
+    if (file.gcount() != static_cast<std::streamsize>(sizeof(loaded)) || file.get().fail())
     {
         LOG_ERROR(PLID, "Corrupted player storage '%s': unexpected record size", m_szStoragePath.c_str());
-        return false;
+        return ReadResult::Corrupted;
+    }
+
+    const int nextByte = file.get().peek();
+    if (file.get().bad())
+    {
+        LOG_ERROR(PLID, "I/O error while checking trailing bytes of player storage '%s'", m_szStoragePath.c_str());
+        return ReadResult::IoError;
+    }
+    if (nextByte != std::ifstream::traits_type::eof())
+    {
+        LOG_ERROR(PLID, "Corrupted player storage '%s': trailing bytes after record", m_szStoragePath.c_str());
+        return ReadResult::Corrupted;
     }
 
     if (!HasNullTerminator(loaded.SteamId, sizeof(loaded.SteamId)) ||
         !HasNullTerminator(loaded.Lang, sizeof(loaded.Lang)))
     {
         LOG_ERROR(PLID, "Corrupted player storage '%s': unterminated string field", m_szStoragePath.c_str());
-        return false;
+        return ReadResult::Corrupted;
     }
 
     if (loaded.Admin < static_cast<short>(ADMIN_LEVEL::NONE) ||
         loaded.Admin > static_cast<short>(ADMIN_LEVEL::OWNER))
     {
         LOG_ERROR(PLID, "Corrupted player storage '%s': admin level %d out of range", m_szStoragePath.c_str(), loaded.Admin);
-        return false;
+        return ReadResult::Corrupted;
     }
 
     if ((loaded.Flags & ~kKnownStorageFlagsMask) != 0)
     {
         LOG_ERROR(PLID, "Corrupted player storage '%s': invalid storage flags 0x%llx", m_szStoragePath.c_str(), loaded.Flags);
-        return false;
+        return ReadResult::Corrupted;
     }
 
     if (loaded.SteamId[0] == '\0')
@@ -326,11 +573,16 @@ bool CPlayerStorageItem::ReadData()
 
     loaded.Credits = ClampCredits(loaded.Credits);
     m_saveData     = loaded;
-    return true;
+    return ReadResult::Ok;
 }
 
 void CPlayerStorageItem::FlushData()
 {
+    if (m_bReadFailed)
+    {
+        if (!TryResolvePendingRead())
+            return;
+    }
     if (!m_bDirty)
         return;
     TrySaveData();

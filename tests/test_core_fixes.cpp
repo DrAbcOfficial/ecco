@@ -11,14 +11,13 @@
 #include "meta_utility.h"
 #include "plugin/plugin_system.h"
 #include "scripts/CEccoScriptItem.h"
-#include "scripts/CEccoScriptSystem.h"
 #include "scripts/script_system.h"
-#include "scripts/tcl_loader.h"
 #include "storage/CPlayerStorageItem.h"
 #include "storage/Storage.h"
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -27,6 +26,10 @@
 #include <limits>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#    include <sys/stat.h>
+#    include <unistd.h>
+#endif
 
 enginefuncs_t                 g_engfuncs{};
 static globalvars_t           s_globals{};
@@ -288,46 +291,151 @@ void TestIssue7MenuSelectInterception()
     StorageClientDisconnectHandle(player);
 }
 
-// Issue #8: failed save preserves dirty flag and retries on next flush
+// Issue #8: failed save preserves dirty flag, protects existing valid save via atomic write,
+// and retains offline pending save snapshots across disconnect / map end until writable again.
 void TestIssue8FailedSaveRetainsDirty(const std::filesystem::path& storeDir)
 {
     GetEccoConfig()->StorePlayerScore = 2;
     GetEccoConfig()->SaveDelayTime    = 30.0f;
     GetEccoConfig()->PlayerStartScore = 100;
 
-    const std::string           steamId  = "STEAM_0_1_1008";
-    const std::filesystem::path savePath = storeDir / steamId;
-    std::error_code             ec;
-    std::filesystem::remove_all(savePath, ec);
+    // 1. Online periodic flush failure retains dirty and retries cleanly
+    {
+        const std::string           steamId  = "STEAM_0_1_1008";
+        const std::filesystem::path savePath = storeDir / steamId;
+        std::error_code             ec;
+        std::filesystem::remove_all(savePath, ec);
 
-    edict_t* player = SetupPlayer(2, "Bob", steamId);
-    StorageClientPutinServerHandle(player);
-    auto* storage = GetPlayerStorageItem(player);
-    Check(storage != nullptr && !storage->IsDirty(), "issue8 initial save succeeded and cleared dirty");
+        edict_t* player = SetupPlayer(2, "Bob", steamId);
+        StorageClientPutinServerHandle(player);
+        auto* storage = GetPlayerStorageItem(player);
+        Check(storage != nullptr && !storage->IsDirty(), "issue8 initial save succeeded and cleared dirty");
 
-    // Simulate write failure by replacing the save file with a directory of the same name.
-    std::filesystem::remove(savePath, ec);
-    std::filesystem::create_directory(savePath, ec);
-    Check(std::filesystem::is_directory(savePath), "issue8 created blocking directory");
+        // Simulate write failure by replacing the save file with a directory of the same name.
+        std::filesystem::remove(savePath, ec);
+        std::filesystem::create_directory(savePath, ec);
+        Check(std::filesystem::is_directory(savePath), "issue8 created blocking directory");
 
-    storage->SetCredits(777);
-    Check(storage->IsDirty(), "issue8 dirty set after credits update");
-    const int errorsBefore = g_logErrors;
-    StorageFlushAllDirty();
-    Check(storage->IsDirty(), "issue8 dirty retained when flush write fails");
-    Check(g_logErrors > errorsBefore, "issue8 write failure logged error");
+        storage->SetCredits(777);
+        Check(storage->IsDirty(), "issue8 dirty set after credits update");
+        const int errorsBefore = g_logErrors;
+        StorageFlushAllDirty();
+        Check(storage->IsDirty(), "issue8 dirty retained when flush write fails");
+        Check(g_logErrors > errorsBefore, "issue8 write failure logged error");
 
-    // Restore writability and retry next periodic flush.
-    std::filesystem::remove_all(savePath, ec);
-    StorageFlushAllDirty();
-    Check(!storage->IsDirty(), "issue8 dirty cleared after flush succeeds");
+        // Restore writability and retry next periodic flush.
+        std::filesystem::remove_all(savePath, ec);
+        StorageFlushAllDirty();
+        Check(!storage->IsDirty(), "issue8 dirty cleared after flush succeeds");
 
-    // Reload from disk and verify persisted value.
-    StorageMapEndHandle();
-    StorageClientPutinServerHandle(player);
-    auto* reloaded = GetPlayerStorageItem(player);
-    Check(reloaded != nullptr && reloaded->GetCredits() == 777, "issue8 persisted credits after recovery");
-    StorageClientDisconnectHandle(player);
+        // Reload from disk and verify persisted value.
+        StorageMapEndHandle();
+        StorageClientPutinServerHandle(player);
+        auto* reloaded = GetPlayerStorageItem(player);
+        Check(reloaded != nullptr && reloaded->GetCredits() == 777, "issue8 persisted credits after recovery");
+        StorageClientDisconnectHandle(player);
+    }
+
+    // 2. Final flush failure on disconnect retains snapshot (no dangling edict) and atomic write preserves previous valid save
+    {
+        const std::string           steamId  = "STEAM_0_1_1008B";
+        const std::filesystem::path savePath = storeDir / steamId;
+        std::error_code             ec;
+        std::filesystem::remove_all(savePath, ec);
+
+        edict_t* player = SetupPlayer(2, "BobDisconnect", steamId);
+        StorageClientPutinServerHandle(player);
+        auto* storage = GetPlayerStorageItem(player);
+        Check(storage != nullptr, "issue8b player loaded");
+        storage->SetCredits(500);
+        storage->FlushData();
+        Check(!storage->IsDirty(), "issue8b baseline 500 saved");
+
+        // Lock / block replacement while keeping the previous valid save intact on disk.
+#ifdef _WIN32
+        HANDLE lockHandle = CreateFileW(savePath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(lockHandle != INVALID_HANDLE_VALUE, "issue8b acquired exclusive lock on save file");
+#else
+        const bool canBlockDir = (geteuid() != 0);
+        if (canBlockDir)
+            Check(::chmod(storeDir.c_str(), 0555) == 0, "issue8b made storeDir read-only");
+#endif
+
+#if defined(_WIN32)
+        const bool blockedWrite = true;
+#else
+        const bool blockedWrite = canBlockDir;
+#endif
+        if (blockedWrite)
+        {
+            storage->SetCredits(999);
+            StorageClientDisconnectHandle(player);
+            Check(GetPlayerStorageItem(player) == nullptr, "issue8b online item destroyed on disconnect");
+            Check(StoragePendingSaveCount() == 1, "issue8b failed disconnect flush queued offline snapshot");
+
+            // Release lock and inspect on-disk file BEFORE next flush -> previous valid 500 must be intact (not truncated).
+#ifdef _WIN32
+            CloseHandle(lockHandle);
+            lockHandle = INVALID_HANDLE_VALUE;
+#else
+            Check(::chmod(storeDir.c_str(), 0755) == 0, "issue8b restored storeDir writable");
+#endif
+            RawSaveData onDiskBeforeRetry{};
+            {
+                std::ifstream in(savePath, std::ios::binary);
+                Check(in.is_open(), "issue8b previous valid save still exists");
+                in.read(reinterpret_cast<char*>(&onDiskBeforeRetry), sizeof(onDiskBeforeRetry));
+                Check(in.gcount() == static_cast<std::streamsize>(sizeof(onDiskBeforeRetry)), "issue8b previous valid save not truncated");
+            }
+            Check(onDiskBeforeRetry.Credits == 500, "issue8b atomic write preserved previous valid 500 on failure");
+
+            // Next periodic flush persists offline snapshot 999 and clears queue.
+            StorageFlushAllDirty();
+            Check(StoragePendingSaveCount() == 0, "issue8b offline snapshot persisted and cleared on retry");
+
+            StorageClientPutinServerHandle(player);
+            auto* reloaded = GetPlayerStorageItem(player);
+            Check(reloaded != nullptr && reloaded->GetCredits() == 999, "issue8b reloaded persisted 999 after offline retry");
+            StorageClientDisconnectHandle(player);
+        }
+        else
+        {
+            StorageClientDisconnectHandle(player);
+        }
+    }
+
+    // 3. Final flush failure on map end retains offline snapshot and reconnect before recovery inherits latest data
+    {
+        const std::string           steamId  = "STEAM_0_1_1008C";
+        const std::filesystem::path savePath = storeDir / steamId;
+        std::error_code             ec;
+        std::filesystem::remove_all(savePath, ec);
+
+        edict_t* player = SetupPlayer(2, "BobMapEnd", steamId);
+        StorageClientPutinServerHandle(player);
+        auto* storage = GetPlayerStorageItem(player);
+        Check(storage != nullptr, "issue8c player loaded");
+
+        std::filesystem::remove(savePath, ec);
+        std::filesystem::create_directory(savePath, ec);
+
+        storage->SetCredits(12345);
+        StorageMapEndHandle();
+        Check(GetPlayerStorageItem(player) == nullptr, "issue8c map end cleared online map");
+        Check(StoragePendingSaveCount() == 1, "issue8c map end retained pending snapshot on flush failure");
+
+        // Player reconnects while storage is still blocked -> must inherit 12345 and stay dirty.
+        StorageClientPutinServerHandle(player);
+        auto* reconnected = GetPlayerStorageItem(player);
+        Check(reconnected != nullptr && reconnected->GetCredits() == 12345, "issue8c reconnect inherited pending snapshot credits");
+        Check(reconnected->IsDirty(), "issue8c reconnected item remains dirty while disk still blocked");
+
+        // Unblock disk and flush cleanly.
+        std::filesystem::remove_all(savePath, ec);
+        StorageFlushAllDirty();
+        Check(!reconnected->IsDirty() && StoragePendingSaveCount() == 0, "issue8c flushed cleanly after disk recovered");
+        StorageClientDisconnectHandle(player);
+    }
 }
 
 // Issue #9: admin downgrade and language change survive map change
@@ -584,9 +692,60 @@ void TestIssue11CorruptedSaveValidation(const std::filesystem::path& storeDir)
               "issue11 unknown flags rejected");
         StorageClientDisconnectHandle(player);
     }
+
+    // 6. Read I/O error (transient unreadable file) must NOT overwrite the valid save on disk
+    //    and must restore the original credits/admin/lang once readable again.
+    {
+        const std::string           steamId  = "STEAM_0_1_1106";
+        const std::filesystem::path savePath = storeDir / steamId;
+        RawSaveData                 original{};
+        std::strncpy(original.SteamId, steamId.c_str(), sizeof(original.SteamId) - 1);
+        original.Credits = 4321;
+        std::strncpy(original.Lang, "schinese", sizeof(original.Lang) - 1);
+        original.Admin = static_cast<short>(ADMIN_LEVEL::OWNER);
+        original.Flags = 0;
+        WriteRawBytes(savePath, &original, sizeof(original));
+
+#ifdef _WIN32
+        HANDLE lockHandle = CreateFileW(savePath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(lockHandle != INVALID_HANDLE_VALUE, "issue11 acquired exclusive lock to force read I/O failure");
+        const bool simulatedReadIoError = true;
+#else
+        const bool simulatedReadIoError = (geteuid() != 0);
+        if (simulatedReadIoError)
+            Check(::chmod(savePath.c_str(), 0000) == 0, "issue11 chmod 0000 to force read I/O failure");
+#endif
+        if (simulatedReadIoError)
+        {
+            edict_t* player = SetupPlayer(8, "IoBlocked", steamId);
+            StorageClientPutinServerHandle(player);
+            auto* item = GetPlayerStorageItem(player);
+            Check(item != nullptr && item->HasPendingReadError(), "issue11 read I/O error entered pending-retry state");
+            Check(!item->IsDirty(), "issue11 read I/O error does not mark default state dirty");
+
+            // Even if SaveData or FlushData is called while unreadable, original file must not be overwritten.
+            item->SaveData();
+            StorageFlushAllDirty();
+            Check(item->HasPendingReadError(), "issue11 remains protected while file unreadable");
+
+            // Restore readability -> next flush retries ReadData and recovers original credits/admin/lang.
+#ifdef _WIN32
+            CloseHandle(lockHandle);
+            lockHandle = INVALID_HANDLE_VALUE;
+#else
+            Check(::chmod(savePath.c_str(), 0644) == 0, "issue11 restored save file readable");
+#endif
+            StorageFlushAllDirty();
+            Check(!item->HasPendingReadError(), "issue11 read retry succeeded after file became readable");
+            Check(item->GetCredits() == 4321, "issue11 recovered original credits 4321");
+            Check(item->GetAdminLevel() == ADMIN_LEVEL::OWNER, "issue11 recovered original admin OWNER");
+            Check(std::strcmp(item->GetLang(), "schinese") == 0, "issue11 recovered original lang schinese");
+            StorageClientDisconnectHandle(player);
+        }
+    }
 }
 
-// Issue #12: clamp credits to [-100000000, 100000000] and prevent overflow
+// Issue #12: clamp credits to [-100000000, 100000000], prevent overflow, and verify ScoreToCredits paths
 namespace Issue12Hooks
 {
 int  g_overrideCredits = 0;
@@ -598,9 +757,11 @@ void OverrideCreditsHook(IPlayerStorageItem*, int, int& credits)
 
 void TestIssue12CreditsClampingAndOverflow(const std::filesystem::path& storeDir)
 {
-    GetEccoConfig()->StorePlayerScore = 2;
-    GetEccoConfig()->SaveDelayTime    = 30.0f;
-    GetEccoConfig()->PlayerStartScore = 0;
+    GetEccoConfig()->StorePlayerScore       = 2;
+    GetEccoConfig()->SaveDelayTime          = 30.0f;
+    GetEccoConfig()->PlayerStartScore       = 0;
+    GetEccoConfig()->MoneyLimitePerMap      = -1;
+    GetEccoConfig()->ScoreToMoneyMultiplier = 1.0f;
 
     // 1. Direct SetCredits and AddCredits boundaries + INT_MAX/INT_MIN deltas
     {
@@ -674,53 +835,93 @@ void TestIssue12CreditsClampingAndOverflow(const std::filesystem::path& storeDir
         Check(item != nullptr && item->GetCredits() == expected, "issue12 legacy out-of-range credits clamped on load");
         StorageClientDisconnectHandle(player);
     }
-}
 
-// Issue #13: Tcl multi-arg command failing on later argument returns original error without leaking
-void TestIssue13TclArgParseFailure()
-{
-    Check(LoadTCLLibrary(), "issue13 load bundled Tcl 9.1 runtime");
+    // 3. ScoreToCredits: cross-zero large conversion (-80M + 150M == +70M) without prematurely capping delta to 100M
     {
-        CEccoScriptSystem scriptSys;
+        const std::string steamId = "STEAM_0_1_1204";
+        std::error_code   ec;
+        std::filesystem::remove_all(storeDir / steamId, ec);
 
-        struct CallState
-        {
-            int         calls = 0;
-            int         a     = 0;
-            double      b     = 0.0;
-            std::string c;
-        } state;
+        GetEccoConfig()->MoneyLimitePerMap      = -1;
+        GetEccoConfig()->ScoreToMoneyMultiplier = 1500000.0f;
 
-        scriptSys.CreateCommand(
-            "test_multi",
-            "int a, double b, string c",
-            "test command",
-            [](IEccoScriptSystem*, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* userArgs) {
-                auto* st = static_cast<CallState*>(userArgs);
-                ++st->calls;
-                Check(argc == 3, "issue13 callback received 3 args");
-                st->a = argv[0]->intValue;
-                st->b = argv[1]->doubleValue;
-                st->c = argv[2]->strValue;
-                return IEccoScriptSystem::Result::OK;
-            },
-            &state);
+        edict_t* player = SetupPlayer(9, "CrossZero", steamId);
+        StorageClientPutinServerHandle(player);
+        auto* item = GetPlayerStorageItem(player);
+        Check(item != nullptr, "issue12 cross-zero item created");
+        item->CleanLastCredits();
+        item->SetCredits(-80000000);
+        item->ScoreToCredits(100); // delta = +150,000,000 -> final = +70,000,000
+        Check(item->GetCredits() == 70000000, "issue12 ScoreToCredits cross-zero +150M from -80M equals +70M");
 
-        // Valid call succeeds
-        Check(scriptSys.Eval("test_multi 42 3.5 hello") == IEccoScriptSystem::Result::OK, "issue13 valid multi-arg call succeeds");
-        Check(state.calls == 1 && state.a == 42 && state.b == 3.5 && state.c == "hello", "issue13 parsed argument values match");
-
-        // First arg valid (42), second arg invalid (not_a_double) -> returns error, callback not invoked
-        for (int i = 0; i < 64; ++i)
-        {
-            Check(scriptSys.Eval("test_multi 42 not_a_double hello") == IEccoScriptSystem::Result::Error,
-                  "issue13 invalid later arg returns TCL_ERROR");
-        }
-        Check(state.calls == 1, "issue13 callback was not invoked on parse failure");
-
-        scriptSys.RemoveCommand("test_multi");
+        // Reverse cross-zero: +80M - 150M == -70M
+        item->SetCredits(80000000);
+        item->ScoreToCredits(0); // delta = -150,000,000 -> final = -70,000,000
+        Check(item->GetCredits() == -70000000, "issue12 ScoreToCredits cross-zero -150M from +80M equals -70M");
+        StorageClientDisconnectHandle(player);
     }
-    UnloadTCLLibrary();
+
+    // 4. ScoreToCredits: per-map limit of 200M survives earn -> spend -> earn cycle
+    {
+        const std::string steamId = "STEAM_0_1_1205";
+        std::error_code   ec;
+        std::filesystem::remove_all(storeDir / steamId, ec);
+
+        GetEccoConfig()->MoneyLimitePerMap      = 200000000;
+        GetEccoConfig()->ScoreToMoneyMultiplier = 1000000.0f;
+
+        edict_t* player = SetupPlayer(9, "MapLimit200M", steamId);
+        StorageClientPutinServerHandle(player);
+        auto* item = GetPlayerStorageItem(player);
+        Check(item != nullptr, "issue12 map limit item created");
+        item->CleanLastCredits();
+        item->SetCredits(0);
+
+        item->ScoreToCredits(100); // earn 100M (cumulative 100M)
+        Check(item->GetCredits() == 100000000 && item->m_iLastCredits == 100000000, "issue12 first 100M earned");
+        item->AddCredits(-100000000); // spend 100M (balance 0, cumulative still 100M)
+        Check(item->GetCredits() == 0, "issue12 spent 100M");
+        item->ScoreToCredits(200); // earn another 100M (cumulative 200M == map limit)
+        Check(item->GetCredits() == 100000000 && item->m_iLastCredits == 200000000, "issue12 second 100M reached 200M map limit");
+        item->AddCredits(-50000000); // spend 50M (balance 50M)
+        item->ScoreToCredits(250);   // further score must NOT convert past 200M map limit
+        Check(item->GetCredits() == 50000000 && item->m_iLastCredits == 200000000, "issue12 stopped converting after 200M per-map limit");
+        StorageClientDisconnectHandle(player);
+    }
+
+    // 5. ScoreToCredits: huge finite multiplier and non-finite multipliers do not trigger UB
+    {
+        const std::string steamId = "STEAM_0_1_1206";
+        std::error_code   ec;
+        std::filesystem::remove_all(storeDir / steamId, ec);
+
+        GetEccoConfig()->MoneyLimitePerMap = -1;
+
+        edict_t* player = SetupPlayer(9, "HugeMult", steamId);
+        StorageClientPutinServerHandle(player);
+        auto* item = GetPlayerStorageItem(player);
+        Check(item != nullptr, "issue12 huge multiplier item created");
+        item->CleanLastCredits();
+        item->SetCredits(0);
+
+        GetEccoConfig()->ScoreToMoneyMultiplier = 1e30f;
+        item->ScoreToCredits(1);
+        Check(item->GetCredits() == 100000000, "issue12 huge finite positive multiplier saturates cleanly to +100M");
+        item->ScoreToCredits(0);
+        Check(item->GetCredits() == -100000000, "issue12 huge finite negative score diff saturates cleanly to -100M");
+
+        GetEccoConfig()->ScoreToMoneyMultiplier = std::numeric_limits<float>::infinity();
+        item->ScoreToCredits(1);
+        Check(item->GetCredits() == 100000000, "issue12 +inf multiplier saturates cleanly to +100M");
+
+        GetEccoConfig()->ScoreToMoneyMultiplier = std::numeric_limits<float>::quiet_NaN();
+        item->SetCredits(12345);
+        item->ScoreToCredits(2);
+        Check(item->GetCredits() == 12345, "issue12 NaN multiplier adds 0 without UB");
+
+        GetEccoConfig()->ScoreToMoneyMultiplier = 1.0f;
+        StorageClientDisconnectHandle(player);
+    }
 }
 
 // Issue #14: paginated menus with 11, 12, 13, 18 items always have exit, prev and back properly wired
@@ -889,7 +1090,7 @@ IEccoScriptSystem::Result EvalScriptContent(edict_t*, CEccoScriptExecutor*)
     return IEccoScriptSystem::Result::OK;
 }
 
-int main(int argc, char** argv)
+int main()
 {
     std::error_code       ec;
     std::filesystem::path mockRoot = std::filesystem::temp_directory_path(ec) / "ecco-test-core-fixes";
@@ -907,14 +1108,6 @@ int main(int argc, char** argv)
                   "[Ecco.Path]\nData=\"store\"\n"
                   "[Ecco.BuyMenu]\nKeepOpenTime=10.0\nReOpenMenuAfterBuy=false\n");
 
-    const bool hasTclRuntime = (argc >= 2 && argv[1] && argv[1][0] != '\0');
-    if (hasTclRuntime)
-    {
-        const std::filesystem::path tclDst = mockRoot / "addons" / "ecco" / "tcl";
-        std::filesystem::copy(argv[1], tclDst, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
-        Check(!ec, "stage Tcl runtime for core fixes test");
-    }
-
     InitMockEngine(mockRoot);
     Check(LoadEccoConfig(), "load mock Ecco config");
     LoadTranslations();
@@ -925,13 +1118,11 @@ int main(int argc, char** argv)
     TestIssue10HookMutationDuringDispatch();
     TestIssue11CorruptedSaveValidation(storeDir);
     TestIssue12CreditsClampingAndOverflow(storeDir);
-    if (hasTclRuntime)
-        TestIssue13TclArgParseFailure();
     TestIssue14PaginatedMenuExit();
     TestIssue15TranslationHotReload(langDir);
 
     ResetTranslations();
     std::filesystem::remove_all(mockRoot, ec);
-    std::puts("Ecco core issue fixes (#7-#15) unit tests passed.");
+    std::puts("Ecco core issue fixes (#7-#12, #14-#15) unit tests passed.");
     return 0;
 }

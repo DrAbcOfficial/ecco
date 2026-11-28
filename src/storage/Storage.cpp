@@ -9,7 +9,8 @@
 
 using namespace EccoMetaUtility;
 
-static std::unordered_map<std::string, CPlayerStorageItem*> s_mapPlayerStorage;
+static std::unordered_map<std::string, CPlayerStorageItem*>                     s_mapPlayerStorage;
+static std::unordered_map<std::string, CPlayerStorageItem::PendingSaveSnapshot> s_mapPendingSaves;
 
 void StorageMapEndHandle()
 {
@@ -20,7 +21,16 @@ void StorageMapEndHandle()
     StorageFlushAllDirty();
     for (auto& pair : s_mapPlayerStorage)
     {
-        delete pair.second;
+        auto* item = pair.second;
+        if (item->IsDirty() && !item->HasPendingReadError())
+        {
+            s_mapPendingSaves[pair.first] = item->CaptureSaveSnapshot();
+        }
+        else if (!item->HasPendingReadError())
+        {
+            s_mapPendingSaves.erase(pair.first);
+        }
+        delete item;
     }
     s_mapPlayerStorage.clear();
 }
@@ -30,7 +40,8 @@ void CleanPlayerLastCredits(edict_t* pent)
     if (pent)
     {
         auto item = GetPlayerStorageItem(pent);
-        item->CleanLastCredits();
+        if (item)
+            item->CleanLastCredits();
     }
     else
     {
@@ -49,7 +60,20 @@ void StorageClientPutinServerHandle(edict_t* pent)
     CPlayerStorageItem* pItem;
     if (s_mapPlayerStorage.find(steamid) == s_mapPlayerStorage.end())
     {
-        pItem                       = new CPlayerStorageItem(pent);
+        auto pendingIt = s_mapPendingSaves.find(steamid);
+        if (pendingIt != s_mapPendingSaves.end())
+        {
+            const auto snapshot = pendingIt->second;
+            s_mapPendingSaves.erase(pendingIt);
+            if (CPlayerStorageItem::WriteSaveDataAtomically(snapshot.path, snapshot.data))
+                pItem = new CPlayerStorageItem(pent);
+            else
+                pItem = new CPlayerStorageItem(pent, &snapshot);
+        }
+        else
+        {
+            pItem = new CPlayerStorageItem(pent);
+        }
         s_mapPlayerStorage[steamid] = pItem;
     }
     else
@@ -68,6 +92,14 @@ void StorageClientDisconnectHandle(edict_t* pent)
         auto item = it->second;
         item->FlagSelf();
         item->FlushData();
+        if (item->IsDirty() && !item->HasPendingReadError())
+        {
+            s_mapPendingSaves[steamid] = item->CaptureSaveSnapshot();
+        }
+        else if (!item->HasPendingReadError())
+        {
+            s_mapPendingSaves.erase(steamid);
+        }
         delete item;
         s_mapPlayerStorage.erase(it);
     }
@@ -91,7 +123,23 @@ void StorageFlushAllDirty()
     for (auto& pair : s_mapPlayerStorage)
     {
         pair.second->FlushData();
+        if (!pair.second->IsDirty() && !pair.second->HasPendingReadError())
+        {
+            s_mapPendingSaves.erase(pair.first);
+        }
     }
+    for (auto it = s_mapPendingSaves.begin(); it != s_mapPendingSaves.end();)
+    {
+        if (CPlayerStorageItem::WriteSaveDataAtomically(it->second.path, it->second.data))
+            it = s_mapPendingSaves.erase(it);
+        else
+            ++it;
+    }
+}
+
+size_t StoragePendingSaveCount()
+{
+    return s_mapPendingSaves.size();
 }
 
 void StorageServerActivateHandle()

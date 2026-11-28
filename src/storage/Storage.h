@@ -8,4 +8,5 @@ extern void                StorageClientPutinServerHandle(edict_t* pent);
 extern void                StorageClientDisconnectHandle(edict_t* pent);
 extern void                StorageServerActivateHandle();
 extern void                StorageFlushAllDirty();
+extern size_t              StoragePendingSaveCount();
 extern CPlayerStorageItem* GetPlayerStorageItem(edict_t* pent);
