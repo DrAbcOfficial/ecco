@@ -10,6 +10,12 @@ extern IEccoFuncs* g_pEccoFuncs;
 
 angelhook_t g_AngelHook;
 
+static EccoTranslationLookup s_lookupTranslation = nullptr;
+
+ECCO_API void SetEccoTranslationLookup(EccoTranslationLookup lookup) {
+	s_lookupTranslation = lookup;
+}
+
 class IASPlayerStorageItem : public IPlayerStorageItem {
 	public:
 	void GetLangAS(CString* lang) {
@@ -219,13 +225,11 @@ public:
 
 	void GetTranslation(void* pPlayer, CString* code, CString* dest) {
 		edict_t* pent = g_pEccoFuncs->PrivateToEdict(pPlayer);
-		if (FNullEnt(pent))
+		if (FNullEnt(pent) || !s_lookupTranslation)
 			return;
-		constexpr size_t TEMP_STR_LEN = 512;
-		char temp[TEMP_STR_LEN];
-		g_pEccoFuncs->GetTranslation(pent, code->c_str(), temp);
-		temp[TEMP_STR_LEN - 1] = '\0';
-		dest->assign(temp, strlen(temp));
+		s_lookupTranslation(pent, code->c_str(), [](const char* text, size_t length, void* output) {
+			static_cast<CString*>(output)->assign(text, length);
+		}, dest);
 	}
 };
 CEccoFunc g_pASEccoFunc;

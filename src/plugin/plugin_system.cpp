@@ -5,6 +5,7 @@
 #include "scripts/script_system.h"
 #include "scripts/CEccoScriptSystem.h"
 #include "CEccoFuncs.h"
+#include "lang/lang.h"
 
 #include "plugin_system.h"
 
@@ -13,6 +14,12 @@
 
 std::vector<IEccoPlugin*> g_aryPlugins;
 static std::vector<void*> g_aryPluginHandles;
+
+static void LookupTranslation(edict_t* player, const char* key, EccoTranslationReceiver receiver, void* userData)
+{
+    const auto text = GetTranslation(player, key);
+    receiver(text.data(), text.size(), userData);
+}
 
 void CallPluginQuery()
 {
@@ -78,6 +85,15 @@ void LoadPlugins()
             IEccoPlugin* plugin = GetEccoPluginInstance();
             if (plugin)
             {
+#ifdef _WIN32
+                auto setTranslationLookup = reinterpret_cast<EccoSetTranslationLookup>(
+                    GetProcAddress(static_cast<HMODULE>(handle), "SetEccoTranslationLookup"));
+#else
+                auto setTranslationLookup = reinterpret_cast<EccoSetTranslationLookup>(
+                    dlsym(handle, "SetEccoTranslationLookup"));
+#endif
+                if (setTranslationLookup)
+                    setTranslationLookup(&LookupTranslation);
                 g_aryPlugins.push_back(plugin);
                 g_aryPluginHandles.push_back(handle);
                 continue;
