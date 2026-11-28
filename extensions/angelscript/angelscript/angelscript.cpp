@@ -185,11 +185,11 @@ public:
 			arg->Release();
 		}
 	}
-	size_t GetSize() {
-		return m_aryArgs.size();
+	unsigned int GetSize() const {
+		return static_cast<unsigned int>(m_aryArgs.size());
 	}
-	CTCLArgItem* GetItem(size_t index) {
-		if (index >= GetSize())
+	CTCLArgItem* GetItem(unsigned int index) const {
+		if (index >= m_aryArgs.size())
 			return nullptr;
 		auto* item = m_aryArgs[index];
 		item->AddRef();

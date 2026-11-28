@@ -6,3 +6,9 @@ win32 addons/metamod/dlls/win32/asext.dll
 win32 addons/metamod/dlls/win32/ecco.dll
 lin32 addons/metamod/dlls/linux/asext.so
 lin32 addons/metamod/dlls/linux/ecco.so
+;
+; 64-bit (64-bit GoldSrc / HLND2T engines with GoldSrcExt):
+win64 addons/metamod/dlls/win64/asext.dll
+win64 addons/metamod/dlls/win64/ecco.dll
+lin64 addons/metamod/dlls/linux64/asext.so
+lin64 addons/metamod/dlls/linux64/ecco.so

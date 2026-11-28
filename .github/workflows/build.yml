@@ -55,7 +55,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, ubuntu-24.04]
-        arch: [x86]
+        arch: [x86, x64]
         config: ${{ fromJSON(inputs.release_only && '["Release"]' || '["Debug", "Release"]') }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -81,8 +81,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib g++-multilib
       - if: runner.os == 'Windows' && matrix.arch == 'x86'
         run: cmake -S . -B build/x86/${{ matrix.config }} -A Win32
+      - if: runner.os == 'Windows' && matrix.arch == 'x64'
+        run: cmake -S . -B build/x64/${{ matrix.config }} -A x64
       - if: runner.os == 'Linux' && matrix.arch == 'x86'
         run: cmake -S . -B build/x86/${{ matrix.config }} -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+      - if: runner.os == 'Linux' && matrix.arch == 'x64'
+        run: cmake -S . -B build/x64/${{ matrix.config }} -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DMETAMOD_64BIT=ON
       - run: cmake --build build/${{ matrix.arch }}/${{ matrix.config }} --config ${{ matrix.config }} --parallel 4
       - run: ctest --test-dir build/${{ matrix.arch }}/${{ matrix.config }} -C ${{ matrix.config }} --output-on-failure
       - run: cmake --install build/${{ matrix.arch }}/${{ matrix.config }} --config ${{ matrix.config }}

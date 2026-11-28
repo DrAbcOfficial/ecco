@@ -24,12 +24,18 @@ project(ecco LANGUAGES C CXX)
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build configuration" FORCE)
 endif()
-if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "Ecco currently targets 32-bit x86 (Win32 / Linux i386); 64-bit support is planned for a future phase.")
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "Ecco requires 32-bit x86 (Win32 / Linux i386) or 64-bit x64 (Win64 / Linux x86_64) compilation.")
 endif()
 
 include("${METAMOD_SOURCE_PATH}/cmake/Build.cmake")
 mmfg_configure_install_layout()
+
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(ECCO_ARCH x64)
+else()
+    set(ECCO_ARCH x86)
+endif()
 
 if(WIN32)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -72,11 +78,18 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         $<$<CONFIG:Debug>:_DEBUG>
         $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
     )
-    target_compile_options(ecco_entity_op PRIVATE
-        -m32 -march=i686 -mtune=generic -msse -msse2
-        -fno-exceptions -fno-rtti -fvisibility=hidden -g
-        $<$<NOT:$<CONFIG:Debug>>:-O2>
-    )
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        target_compile_options(ecco_entity_op PRIVATE
+            -m64 -fno-exceptions -fno-rtti -fvisibility=hidden -g
+            $<$<NOT:$<CONFIG:Debug>>:-O2>
+        )
+    else()
+        target_compile_options(ecco_entity_op PRIVATE
+            -m32 -march=i686 -mtune=generic -msse -msse2
+            -fno-exceptions -fno-rtti -fvisibility=hidden -g
+            $<$<NOT:$<CONFIG:Debug>>:-O2>
+        )
+    endif()
 endif()
 mmfg_assign_source_groups(ecco_entity_op)
 
@@ -106,12 +119,20 @@ function(ecco_configure_extension target output_name)
             $<$<CONFIG:Debug>:_DEBUG>
             $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
         )
-        target_compile_options(${target} PRIVATE
-            -m32 -march=i686 -mtune=generic -msse -msse2
-            -fno-exceptions -fno-rtti -fvisibility=hidden -g
-            $<$<NOT:$<CONFIG:Debug>>:-O2>
-        )
-        target_link_options(${target} PRIVATE -m32 -static-libgcc -static-libstdc++)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            target_compile_options(${target} PRIVATE
+                -m64 -fno-exceptions -fno-rtti -fvisibility=hidden -g
+                $<$<NOT:$<CONFIG:Debug>>:-O2>
+            )
+            target_link_options(${target} PRIVATE -m64 -static-libgcc -static-libstdc++)
+        else()
+            target_compile_options(${target} PRIVATE
+                -m32 -march=i686 -mtune=generic -msse -msse2
+                -fno-exceptions -fno-rtti -fvisibility=hidden -g
+                $<$<NOT:$<CONFIG:Debug>>:-O2>
+            )
+            target_link_options(${target} PRIVATE -m32 -static-libgcc -static-libstdc++)
+        endif()
     endif()
     install(TARGETS ${target}
         RUNTIME DESTINATION "addons/ecco/extensions/${ECCO_ARCH_SUBDIR}"
@@ -210,7 +231,9 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Ecco relies on C++ exceptions (tomlplusplus, config/script parsing) and RTTI (dynamic_cast).
     target_compile_options(ecco PRIVATE -fexceptions -frtti)
 endif()
-mmfg_add_gamedata(ecco scripts/manifests/ecco.json)
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    mmfg_add_gamedata(ecco scripts/manifests/ecco.json)
+endif()
 mmfg_assign_source_groups(ecco)
 
 add_library(ecco_base SHARED
@@ -251,7 +274,7 @@ if(ECCO_BUILD_TCL)
             --source "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/tcl"
             --work-dir "${CMAKE_CURRENT_BINARY_DIR}/vendor/tcl"
             --stage-dir "${ECCO_TCL_STAGE_DIR}"
-            --arch x86
+            --arch "${ECCO_ARCH}"
             --config "$<CONFIG>"
         COMMENT "Building bundled Tcl 9.1 runtime (${ECCO_ARCH_SUBDIR})"
         VERBATIM
@@ -279,8 +302,13 @@ if(ECCO_BUILD_TESTS)
     target_link_libraries(test_entity_op_bridge PRIVATE ecco_entity_op)
     if(NOT WIN32)
         target_compile_definitions(test_entity_op_bridge PRIVATE PLATFORM_POSIX LINUX _LINUX)
-        target_compile_options(test_entity_op_bridge PRIVATE -m32)
-        target_link_options(test_entity_op_bridge PRIVATE -m32)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            target_compile_options(test_entity_op_bridge PRIVATE -m64)
+            target_link_options(test_entity_op_bridge PRIVATE -m64)
+        else()
+            target_compile_options(test_entity_op_bridge PRIVATE -m32)
+            target_link_options(test_entity_op_bridge PRIVATE -m32)
+        endif()
     endif()
     add_test(NAME test_entity_op_bridge COMMAND test_entity_op_bridge)
 
@@ -293,8 +321,13 @@ if(ECCO_BUILD_TESTS)
     target_link_libraries(plugin-smoke PRIVATE ASExt::SDK ${CMAKE_DL_LIBS})
     if(NOT WIN32)
         target_compile_definitions(plugin-smoke PRIVATE PLATFORM_POSIX LINUX _LINUX)
-        target_compile_options(plugin-smoke PRIVATE -m32)
-        target_link_options(plugin-smoke PRIVATE -m32)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+            target_compile_options(plugin-smoke PRIVATE -m64)
+            target_link_options(plugin-smoke PRIVATE -m64)
+        else()
+            target_compile_options(plugin-smoke PRIVATE -m32)
+            target_link_options(plugin-smoke PRIVATE -m32)
+        endif()
     endif()
     add_dependencies(plugin-smoke ecco ecco_base ecco_angelscript asext)
     if(ECCO_BUILD_TCL)

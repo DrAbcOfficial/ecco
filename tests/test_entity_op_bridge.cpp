@@ -676,15 +676,43 @@ void TestUnavailableBackend()
     Check(!bridge.Precache(&ent), "Reset bridge Precache returns false");
 }
 
+#if defined(_WIN64) || defined(__x86_64__) || defined(__LP64__)
+void Test64BitDisablesLegacyFallback()
+{
+    edict_t ent{};
+    int     dummy     = 0;
+    ent.pvPrivateData = &dummy;
+
+    mutil_funcs_t util{};
+    util.pfnResolveGameVFuncIndex = &MockResolveVFuncIndex;
+    int fakeModuleBase            = 1;
+
+    EccoEntityOp::EntityOpBridge bridge;
+    bridge.AcquireWithFactory(nullptr, &fakeModuleBase, &util);
+    Check(bridge.GetBackendKind() == EccoEntityOp::BackendKind::Unavailable, "64-bit disables legacy gamedata and static header fallback");
+    Check(!bridge.Precache(&ent), "64-bit Unavailable Precache returns false");
+    Check(!bridge.TakeDamage(&ent, nullptr, nullptr, 10.0f, 0), "64-bit Unavailable TakeDamage returns false");
+    Check(!bridge.TakeHealth(&ent, 10.0f, 0), "64-bit Unavailable TakeHealth returns false");
+    Check(!bridge.TakeArmor(&ent, 10.0f, 0), "64-bit Unavailable TakeArmor returns false");
+    bool isPlayer = true;
+    Check(!bridge.IsPlayer(&ent, &isPlayer) && !isPlayer, "64-bit Unavailable IsPlayer returns false");
+    Check(!bridge.BeginRevive(&ent, 1.0f), "64-bit Unavailable BeginRevive returns false");
+}
+#endif
+
 } // namespace
 
 int main()
 {
     TestHostSvenCoop();
-    TestHostGoldSrcWithSvenFallback();
     TestHostGoldSrcWithoutGamedataDoesNotUseSvenStaticHeader();
+#if !defined(_WIN64) && !defined(__x86_64__) && !defined(__LP64__)
+    TestHostGoldSrcWithSvenFallback();
     TestLegacyGamedataFallback();
     TestLegacyStaticHeaderFallback();
+#else
+    Test64BitDisablesLegacyFallback();
+#endif
     TestUnavailableBackend();
     std::puts("Ecco EntityOpBridge unit tests passed.");
     return 0;

@@ -429,7 +429,7 @@ IEccoScriptSystem::Object* CEccoScriptSystem::NewBooleanObject(bool value)
 }
 IEccoScriptSystem::Object* CEccoScriptSystem::NewListObject(size_t size, Object** list)
 {
-    return Tcl_NewListObj(static_cast<int>(size), reinterpret_cast<Tcl_Obj**>(list));
+    return Tcl_NewListObj(static_cast<Tcl_Size>(size), reinterpret_cast<Tcl_Obj**>(list));
 }
 IEccoScriptSystem::Object* CEccoScriptSystem::GetListObject(Object* list, size_t index)
 {
@@ -495,9 +495,13 @@ int CEccoScriptSystem::GetValueInt(Object* value)
 }
 const char* CEccoScriptSystem::GetValueString(Object* value, size_t* len)
 {
-    if (value != nullptr)
-        return Tcl_GetStringFromObj(static_cast<Tcl_Obj*>(value), reinterpret_cast<int*>(len));
-    return nullptr;
+    if (value == nullptr)
+        return nullptr;
+    Tcl_Size    tclLen = 0;
+    const char* result = Tcl_GetStringFromObj(static_cast<Tcl_Obj*>(value), len ? &tclLen : nullptr);
+    if (len)
+        *len = tclLen > 0 ? static_cast<size_t>(tclLen) : 0;
+    return result;
 }
 double CEccoScriptSystem::GetValueDouble(Object* value)
 {

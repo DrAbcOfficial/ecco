@@ -8,15 +8,22 @@ Ecco is a complete economy & buy menu plugin mainly aimed at Sven Co-op 5.x (Met
 
 Release archives are self-contained and bundle matching `metamod`, `asext` (with gamedata), `ecco`, the `base` and `angelscript` extensions, and the Tcl 9.1 runtime.
 
-1. Download the archive for your platform from GitHub Releases or Actions (`ecco-windows-x86-Release.zip` or `ecco-linux-x86-Release.tar.gz`).
+1. Download the archive for your platform from GitHub Releases or Actions (`ecco-windows-{x86,x64}-Release.zip` or `ecco-linux-{x86,x64}-Release.tar.gz`).
 2. Copy the `build/addons/` directory into your Sven Co-op `svencoop/` game directory (and optionally copy `build/sven_scripts/EccoHelper.as` into your AngelScript scripts directory).
 3. Merge the relevant lines from `addons/metamod/plugins.ini.example` into `addons/metamod/plugins.ini`:
 
 ```ini
+; 32-bit (x86)
 win32 addons/metamod/dlls/win32/asext.dll
 win32 addons/metamod/dlls/win32/ecco.dll
 lin32 addons/metamod/dlls/linux/asext.so
 lin32 addons/metamod/dlls/linux/ecco.so
+
+; 64-bit (x64, engines with GoldSrcExt)
+win64 addons/metamod/dlls/win64/asext.dll
+win64 addons/metamod/dlls/win64/ecco.dll
+lin64 addons/metamod/dlls/linux64/asext.so
+lin64 addons/metamod/dlls/linux64/ecco.so
 ```
 
 4. Restart the server and enjoy your store :3
@@ -28,7 +35,9 @@ addons/
 ├── metamod/
 │   ├── dlls/
 │   │   ├── win32/{metamod,asext,ecco}.dll
-│   │   └── linux/{metamod,asext,ecco}.so
+│   │   ├── win64/{metamod,asext,ecco}.dll
+│   │   ├── linux/{metamod,asext,ecco}.so
+│   │   └── linux64/{metamod,asext,ecco}.so
 │   ├── gamedata/
 │   │   ├── asext/
 │   │   └── ecco/
@@ -39,11 +48,15 @@ addons/
     ├── scripts/
     ├── extensions/
     │   ├── win32/{base,angelscript}.dll
-    │   └── linux/{base,angelscript}.so
+    │   ├── win64/{base,angelscript}.dll
+    │   ├── linux/{base,angelscript}.so
+    │   └── linux64/{base,angelscript}.so
     └── tcl/
         ├── lib/
         ├── win32/{tcl91,libtommath,zlib1}.dll, pkg/
-        └── linux/libtcl9.1.so
+        ├── win64/{tcl91,libtommath,zlib1}.dll, pkg/
+        ├── linux/libtcl9.1.so
+        └── linux64/libtcl9.1.so
 ```
 
 > Legacy flat layouts (`addons/ecco/extensions/` and `addons/ecco/tcl/`) remain supported as runtime fallbacks when the per-architecture subdirectory is absent.
@@ -52,35 +65,51 @@ addons/
 
 ## 2. <a name='Build'></a>Build
 
-Ecco uses CMake 3.21+ as its unified build system (aligned with [astemplate](https://github.com/metamod-svencoop/astemplate)) and targets Metamod 5:18 on 32-bit Windows (MSVC Win32) and 32-bit Linux (`i386`).
+Ecco uses CMake 3.21+ as its unified build system (aligned with [astemplate](https://github.com/metamod-svencoop/astemplate)) and targets Metamod 5:18 on Windows (MSVC Win32 / x64) and Linux (`i386` / `x86_64`).
 
 ```bash
 git clone --recursive https://github.com/hzqst/ecco.git
 cd ecco
 ```
 
-### Windows (MSVC Win32)
+### Windows (MSVC Win32 / x64)
 
 Prerequisites: Visual Studio 2022 (Desktop development with C++), CMake 3.21+, Python 3.8+.
 
 ```powershell
+# 32-bit (x86)
 cmake -S . -B build/x86/Release -A Win32
 cmake --build build/x86/Release --config Release --parallel 4
 ctest --test-dir build/x86/Release -C Release --output-on-failure
 cmake --install build/x86/Release --config Release
 python scripts/package.py --config Release --platform windows --arch x86
+
+# 64-bit (x64)
+cmake -S . -B build/x64/Release -A x64
+cmake --build build/x64/Release --config Release --parallel 4
+ctest --test-dir build/x64/Release -C Release --output-on-failure
+cmake --install build/x64/Release --config Release
+python scripts/package.py --config Release --platform windows --arch x64
 ```
 
-### Linux (i386)
+### Linux (i386 / x86_64)
 
-Prerequisites: `gcc-multilib`, `g++-multilib`, `make`, CMake 3.21+, Python 3.8+.
+Prerequisites: `gcc-multilib`, `g++-multilib` (for x86), `make`, CMake 3.21+, Python 3.8+.
 
 ```bash
+# 32-bit (x86)
 cmake -S . -B build/x86/Release -DCMAKE_BUILD_TYPE=Release
 cmake --build build/x86/Release --parallel 4
 ctest --test-dir build/x86/Release --output-on-failure
 cmake --install build/x86/Release
 python3 scripts/package.py --config Release --platform linux --arch x86
+
+# 64-bit (x64)
+cmake -S . -B build/x64/Release -DCMAKE_BUILD_TYPE=Release -DMETAMOD_64BIT=ON
+cmake --build build/x64/Release --parallel 4
+ctest --test-dir build/x64/Release --output-on-failure
+cmake --install build/x64/Release
+python3 scripts/package.py --config Release --platform linux --arch x64
 ```
 
 ### Formatting

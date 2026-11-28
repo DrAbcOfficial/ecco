@@ -132,15 +132,16 @@ void PrecacheOther(const char* szClassname)
         return;
     }
 
-#if defined(_WIN32) && !defined(_WIN64)
-#    define SERVER_DECL          __fastcall
-#    define SERVER_DUMMYARG      , int dummy
-#    define SERVER_PASS_DUMMYARG , 0
-#else
-#    define SERVER_DECL
-#    define SERVER_DUMMYARG
-#    define SERVER_PASS_DUMMYARG
-#endif
+#if !defined(_WIN64) && !defined(__x86_64__) && !defined(__LP64__)
+#    if defined(_WIN32)
+#        define SERVER_DECL          __fastcall
+#        define SERVER_DUMMYARG      , int dummy
+#        define SERVER_PASS_DUMMYARG , 0
+#    else
+#        define SERVER_DECL
+#        define SERVER_DUMMYARG
+#        define SERVER_PASS_DUMMYARG
+#    endif
     using PrecacheFunc = void(SERVER_DECL*)(void* pThis SERVER_DUMMYARG);
     //PrecacheOffset 来自 Config.toml，越界或负值会把随机内存当函数指针调用
     const int precache_offset = GetEccoConfig()->PrecacheOffset;
@@ -155,8 +156,12 @@ void PrecacheOther(const char* szClassname)
     if (pfnPrecache)
         pfnPrecache(pEntity SERVER_PASS_DUMMYARG);
     REMOVE_ENTITY(pent);
-#undef SERVER_DECL
-#undef SERVER_DUMMYARG
-#undef SERVER_PASS_DUMMYARG
+#    undef SERVER_DECL
+#    undef SERVER_DUMMYARG
+#    undef SERVER_PASS_DUMMYARG
+#else
+    ALERT(at_console, "PrecacheOther requires GoldSrcEntityOpExt on 64-bit builds\n");
+    REMOVE_ENTITY(pent);
+#endif
 }
 } // namespace EccoMetaUtility
