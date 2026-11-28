@@ -10,12 +10,6 @@ extern IEccoFuncs* g_pEccoFuncs;
 
 angelhook_t g_AngelHook;
 
-static EccoTranslationLookup s_lookupTranslation = nullptr;
-
-ECCO_API void SetEccoTranslationLookup(EccoTranslationLookup lookup) {
-	s_lookupTranslation = lookup;
-}
-
 class IASPlayerStorageItem : public IPlayerStorageItem {
 	public:
 	void GetLangAS(CString* lang) {
@@ -98,6 +92,12 @@ private:
 
 #pragma endregion
 
+
+static EccoTranslationLookup s_lookupTranslation = nullptr;
+
+ECCO_API void SetEccoTranslationLookup(EccoTranslationLookup lookup) {
+	s_lookupTranslation = lookup;
+}
 
 class CEccoFunc{
 private:
