@@ -18,7 +18,7 @@ void TextMenuMessageBeginHook(int msg_dest, int msg_type, const float* pOrigin, 
     if ((msg_dest == MSG_ONE || msg_dest == MSG_ONE_UNRELIABLE) && IsValidPlayer(ed))
     {
         const int index = ENTINDEX(ed) - 1;
-        if (g_aryTextMenus[index])
+        if (index >= 0 && index < MAX_PLAYERS && g_aryTextMenus[index])
             g_aryTextMenus[index]->HandleMenuMessage(msg_dest, ed);
     }
     else if (msg_dest == MSG_ALL)
@@ -36,14 +36,28 @@ bool TextMenuClientCommandHook(edict_t* pEntity)
     if (StringCaseCmp(CMD_ARGV(0), "menuselect") != 0)
         return false;
 
+    if (!IsValidPlayer(pEntity))
+        return false;
+
+    const int index = ENTINDEX(pEntity) - 1;
+    if (index < 0 || index >= MAX_PLAYERS)
+        return false;
+
+    CEccoTextMenuExecutor* menu = g_aryTextMenus[index];
+    if (!menu)
+        return false;
+
+    if (!menu->IsPlayerViewing(pEntity))
+    {
+        menu->SetPlayerViewing(pEntity, false);
+        return false;
+    }
+
     const int selection = atoi(CMD_ARGV(1)) - 1;
     if (selection < 0 || selection >= MAX_MENU_OPTIONS)
         return true;
-    const int index = ENTINDEX(pEntity) - 1;
-    if (g_aryTextMenus[index])
-    {
-        g_aryTextMenus[index]->HandleMenuselectCmd(pEntity, selection);
-    }
+
+    menu->HandleMenuselectCmd(pEntity, selection);
     return true;
 }
 
@@ -58,7 +72,10 @@ bool CEccoTextMenuExecutor::viewer_prop_s::IsViewing() const
 }
 bool CEccoTextMenuExecutor::IsPlayerViewing(edict_t* ent)
 {
-    return IsValidPlayer(ent) && m_aryViewers[ENTINDEX(ent) - 1].IsViewing();
+    if (!IsValidPlayer(ent))
+        return false;
+    const int index = ENTINDEX(ent) - 1;
+    return index >= 0 && index < MAX_PLAYERS && m_aryViewers[index].IsViewing();
 }
 void CEccoTextMenuExecutor::SetPlayerViewing(edict_t* ent, bool view)
 {
@@ -66,8 +83,17 @@ void CEccoTextMenuExecutor::SetPlayerViewing(edict_t* ent, bool view)
         return;
 
     const int index = ENTINDEX(ent) - 1;
+    if (index < 0 || index >= MAX_PLAYERS)
+        return;
     m_aryViewers[index].SetViewing(view);
-    g_aryTextMenus[index] = view ? this : nullptr;
+    if (view)
+    {
+        g_aryTextMenus[index] = this;
+    }
+    else if (g_aryTextMenus[index] == this)
+    {
+        g_aryTextMenus[index] = nullptr;
+    }
 }
 void CEccoTextMenuExecutor::HandleMenuMessage(int msg_dest, edict_t* ed)
 {
@@ -93,7 +119,10 @@ void CEccoTextMenuExecutor::HandleMenuselectCmd(edict_t* pEntity, int selection)
         return;
     auto item = m_aryOption[selection];
     if (item)
+    {
+        SetPlayerViewing(pEntity, false);
         item->Excute(pEntity, selection);
+    }
 }
 
 bool CEccoTextMenuExecutor::NoneViewer() const

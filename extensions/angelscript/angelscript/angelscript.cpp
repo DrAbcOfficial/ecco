@@ -214,19 +214,19 @@ ECCO_API void SetEccoTranslationLookup(EccoTranslationLookup lookup) {
 class CEccoFunc{
 private:
 	struct as_tcl_funcs_s {
-		char name[64];
-		char args[256];
-		char description[256];
-		void* asfunc;
+		std::string name;
+		std::string args;
+		std::string description;
+		asIScriptFunction* asfunc = nullptr;
 	};
-	std::vector<as_tcl_funcs_s*> as_tcl_funcs;
+	std::vector<as_tcl_funcs_s> as_tcl_funcs;
 public:
 	void CleanTCLFuncs() {
-		for (auto f : as_tcl_funcs) {
-			g_pScriptSystem->RemoveCommand(f->name);
+		for (auto& f : as_tcl_funcs) {
+			g_pScriptSystem->RemoveCommand(f.name.c_str());
 			//归还注册时 AddRef 的脚本函数引用
-			reinterpret_cast<asIScriptFunction*>(f->asfunc)->Release();
-			delete f;
+			if (f.asfunc)
+				f.asfunc->Release();
 		}
 		as_tcl_funcs.clear();
 	}
@@ -248,21 +248,25 @@ public:
 	}
 
 	void RegisterEccoScriptFunction(CString* name, CString* args, CString* description, aslScriptFunction* asfunc) {
-		if (!asfunc)
+		if (!name || !asfunc)
+			return;
+		const char* rawName = name->c_str();
+		if (!rawName || rawName[0] == '\0')
 			return;
 		//同名重复注册时先注销旧条目，避免 TCL 命令表里泄漏旧 CScriptCmd
 		UnregisterEccoScriptFunction(name);
-		as_tcl_funcs_s* func = new as_tcl_funcs_s();
-		strncpy(func->name, name->c_str(), sizeof(func->name) - 1);
-		strncpy(func->args, args->c_str(), sizeof(func->args) - 1);
-		strncpy(func->description, description->c_str(), sizeof(func->description) - 1);
 		//传入的 funcdef 是借用引用：这里 AddRef 固定脚本函数生命周期，
 		//否则注册方模块卸载后，TCL 命令执行 Prepare(as_func) 就是悬垂指针
 		auto as_func = reinterpret_cast<asIScriptFunction*>(asfunc);
 		as_func->AddRef();
-		func->asfunc = as_func;
-		as_tcl_funcs.push_back(func);
-		g_pScriptSystem->CreateCommand(func->name, func->args, func->description, [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
+		as_tcl_funcs.push_back(as_tcl_funcs_s{
+			rawName,
+			(args && args->c_str()) ? args->c_str() : "",
+			(description && description->c_str()) ? description->c_str() : "",
+			as_func,
+		});
+		const auto& entry = as_tcl_funcs.back();
+		g_pScriptSystem->CreateCommand(entry.name.c_str(), entry.args.c_str(), entry.description.c_str(), [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
 			using ArgType = IEccoScriptSystem::ScriptArgType;
 			if (argc < 2 || argv[0]->type != ArgType::Int || argv[1]->type != ArgType::Int) {
 				interp->ThrowError("Invalid Ecco callback arguments", "The first two arguments must be the player and menu integer indices");
@@ -345,15 +349,18 @@ public:
 				return IEccoScriptSystem::Result::Error;
 			interp->SetObjectResult(interp->NewBooleanObject(result));
 			return IEccoScriptSystem::Result::OK;
-			}, func->asfunc);
+			}, entry.asfunc);
 	}
 	void UnregisterEccoScriptFunction(CString* name) {
-		for (auto it = as_tcl_funcs.begin(); it != as_tcl_funcs.end(); it++) {
-			if (strcmp((*it)->name, name->c_str()) == 0) {
-				g_pScriptSystem->RemoveCommand((*it)->name);
+		if (!name || !name->c_str())
+			return;
+		const char* targetName = name->c_str();
+		for (auto it = as_tcl_funcs.begin(); it != as_tcl_funcs.end(); ++it) {
+			if (it->name == targetName) {
+				g_pScriptSystem->RemoveCommand(it->name.c_str());
 				//归还注册时 AddRef 的脚本函数引用
-				reinterpret_cast<asIScriptFunction*>((*it)->asfunc)->Release();
-				delete (*it);
+				if (it->asfunc)
+					it->asfunc->Release();
 				as_tcl_funcs.erase(it);
 				break;
 			}
