@@ -204,7 +204,7 @@ class CEccoPlugin : public IEccoPlugin {
 		});
 	g_pScriptSystem->CreateCommand("console", "string content", "print something to console", [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
 			const char* content = argv[0]->strValue;
-			ALERT(ALERT_TYPE::at_console, content);
+			ALERT(ALERT_TYPE::at_console, "%s", content);
 			return IEccoScriptSystem::Result::OK;
 		});
 	g_pScriptSystem->CreateCommand("maxhealth", "int ent_index, int value", "Set max health for a entity", [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
