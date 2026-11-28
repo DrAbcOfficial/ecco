@@ -131,6 +131,8 @@ public:
 	}
 
 	void RegisterEccoScriptFunction(CString* name, CString* args, CString* description, aslScriptFunction* asfunc) {
+		if (!asfunc)
+			return;
 		//同名重复注册时先注销旧条目，避免 TCL 命令表里泄漏旧 CScriptCmd
 		UnregisterEccoScriptFunction(name);
 		as_tcl_funcs_s* func = new as_tcl_funcs_s();
@@ -144,6 +146,11 @@ public:
 		func->asfunc = as_func;
 		as_tcl_funcs.push_back(func);
 		g_pScriptSystem->CreateCommand(func->name, func->args, func->description, [](IEccoScriptSystem* interp, int argc, IEccoScriptSystem::ScriptContent* const* argv, void* user_args) {
+			using ArgType = IEccoScriptSystem::ScriptArgType;
+			if (argc < 2 || argv[0]->type != ArgType::Int || argv[1]->type != ArgType::Int) {
+				interp->ThrowError("Invalid Ecco callback arguments", "The first two arguments must be the player and menu integer indices");
+				return IEccoScriptSystem::Result::Error;
+			}
 			int index = argv[0]->intValue;
 			int menu_index = argv[1]->intValue;
 			IPlayerStorageItem* item = g_pEccoFuncs->GetPlayerItem(index);
