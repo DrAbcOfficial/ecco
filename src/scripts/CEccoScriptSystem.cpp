@@ -17,6 +17,7 @@
 #include "meta_utility.h"
 
 static Tcl_Interp* s_pTclinterp          = nullptr;
+static bool        s_acceptingCommands   = false;
 static char        s_szLibpath[MAX_PATH] = {0};
 static char        s_szPkgpath[MAX_PATH] = {0};
 
@@ -55,7 +56,8 @@ CEccoScriptSystem::CEccoScriptSystem()
 {
     if (s_pTclinterp)
         Tcl_DeleteInterp(s_pTclinterp);
-    s_pTclinterp = Tcl_CreateInterp();
+    s_pTclinterp        = Tcl_CreateInterp();
+    s_acceptingCommands = true;
 
     auto tclPath = std::filesystem::path(EccoMetaUtility::GetGameDir());
     tclPath /= "addons/ecco/tcl";
@@ -87,6 +89,25 @@ CEccoScriptSystem::CEccoScriptSystem()
     {
         LOG_ERROR(PLID, "Tcl set utf-8 encoding failed!\n%s", Tcl_GetStringResult(s_pTclinterp));
     }
+}
+
+CEccoScriptSystem::~CEccoScriptSystem()
+{
+    BeginShutdown();
+    while (!s_mapCommands.empty())
+        RemoveCommand(s_mapCommands.begin()->first.c_str());
+    Tcl_DeleteInterp(s_pTclinterp);
+    s_pTclinterp = nullptr;
+}
+
+bool CEccoScriptSystem::IsActive() const
+{
+    return s_pTclinterp && Tcl_InterpActive(s_pTclinterp);
+}
+
+void CEccoScriptSystem::BeginShutdown()
+{
+    s_acceptingCommands = false;
 }
 
 void CEccoScriptSystem::Reset()
@@ -134,6 +155,9 @@ void CEccoScriptSystem::Reset()
 // TCL命令处理器 - 公共逻辑提取
 int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* interp, int argc, const char* argv[])
 {
+    if (!s_acceptingCommands)
+        return TCL_ERROR;
+
     CScriptCmd*  cmd        = static_cast<CScriptCmd*>(clientData);
     const size_t given_args = static_cast<size_t>(argc - 1);
     if (given_args < cmd->min_args || given_args > cmd->required_args.size())
@@ -252,6 +276,9 @@ void CEccoScriptSystem::ReregisterCommands()
 
 void CEccoScriptSystem::CreateCommand(const char* name, const char* symbol, const char* description, fnFunc callback, void* user_args)
 {
+    if (!s_acceptingCommands)
+        return;
+
     CScriptCmd* cmd  = new CScriptCmd();
     cmd->interface   = this;
     cmd->name        = name;

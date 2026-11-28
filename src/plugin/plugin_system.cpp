@@ -91,13 +91,32 @@ void LoadPlugins()
     }
 }
 
+bool CanUnloadPlugins(bool forced)
+{
+    using CanUnload = bool (*)(bool);
+    bool canUnload  = true;
+    for (void* handle : g_aryPluginHandles)
+    {
+#ifdef _WIN32
+        auto check = reinterpret_cast<CanUnload>(GetProcAddress(static_cast<HMODULE>(handle), "EccoExtensionCanUnload"));
+#else
+        auto check = reinterpret_cast<CanUnload>(dlsym(handle, "EccoExtensionCanUnload"));
+#endif
+        if (check && !check(forced))
+            canUnload = false;
+    }
+    return canUnload;
+}
+
 void UnloadPlugins()
 {
+    BeginScriptSystemShutdown();
     for (IEccoPlugin* plugin : g_aryPlugins)
     {
         plugin->Shutdown();
     }
     g_aryPlugins.clear();
+    ShutdownScriptSystem();
     for (void* handle : g_aryPluginHandles)
     {
 #ifdef _WIN32

@@ -105,6 +105,7 @@ private:
 public:
 	void CleanTCLFuncs() {
 		for (auto f : as_tcl_funcs) {
+			g_pScriptSystem->RemoveCommand(f->name);
 			//归还注册时 AddRef 的脚本函数引用
 			reinterpret_cast<asIScriptFunction*>(f->asfunc)->Release();
 			delete f;
@@ -233,8 +234,10 @@ void CleanASTCLFuncs() {
 	g_pASEccoFunc.CleanTCLFuncs();
 }
 
-void RegisterAngelScriptMethods(){
-	ASEXT_RegisterDocInitCallback([](CASDocumentation* pASDoc) {
+bool RegisterAngelScriptMethods(){
+	return ASEXT_RegisterDocInitCallback([](CASDocumentation* pASDoc) {
+		if (!g_bEccoAngelScriptActive)
+			return;
 		asSFuncPtr reg;
 		ASEXT_RegisterObjectType(pASDoc, "Ecco player storage", "CEccoPlayerStorage", 0, asOBJ_REF | asOBJ_NOCOUNT);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get player credits", "CEccoPlayerStorage", "int GetCredits()", IASPlayerStorageItem, GetCredits, asCALL_THISCALL);
