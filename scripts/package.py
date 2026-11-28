@@ -205,7 +205,7 @@ def main():
             "url": git(root / name, "remote", "get-url", "origin").stdout.strip(),
         }
     metadata = {
-        "repository": os.environ.get("GITHUB_REPOSITORY", "hzqst/ecco"),
+        "repository": os.environ.get("GITHUB_REPOSITORY", "DrAbcOfficial/ecco"),
         "source_sha": source.stdout.strip() if source.returncode == 0 else None,
         "uncommitted": bool(git(root, "status", "--porcelain").stdout.strip()),
         "platform": args.platform,

@@ -68,7 +68,7 @@ addons/
 Ecco uses CMake 3.21+ as its unified build system (aligned with [astemplate](https://github.com/metamod-svencoop/astemplate)) and targets Metamod 5:18 on Windows (MSVC Win32 / x64) and Linux (`i386` / `x86_64`).
 
 ```bash
-git clone --recursive https://github.com/hzqst/ecco.git
+git clone --recursive https://github.com/DrAbcOfficial/ecco.git
 cd ecco
 ```
 
