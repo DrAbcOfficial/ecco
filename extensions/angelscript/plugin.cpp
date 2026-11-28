@@ -38,10 +38,10 @@ static void OnPlayerScoreToCredits(IPlayerStorageItem* player, int score, int& a
     added = newAdded;
 }
 static void OnMenuExcuted(IEccoBaseExcutor* menu, IPlayerStorageItem* player) {
-    edict_t* plr = player->GetPlayer();
+    edict_t* plr = player ? player->GetPlayer() : nullptr;
     if (!plr)
         return;
-    AS_CALL(MenuExcuted, menu, plr->pvPrivateData);
+    CallAngelScriptMenuHook(menu, plr->pvPrivateData);
 }
 
 class CEccoPlugin : public IEccoPlugin {

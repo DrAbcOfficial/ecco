@@ -33,6 +33,8 @@ void RegisteGCObject(CASDocumentation* pASDoc, const char* szName) {
 #pragma endregion
 
 #pragma region Methods
+class IEccoBaseExcutor;
+extern void CallAngelScriptMenuHook(IEccoBaseExcutor* menu, void* player);
 extern void RegisterAngelScriptMethods();
 extern void RegisterAngelScriptHooks();
 #pragma endregion

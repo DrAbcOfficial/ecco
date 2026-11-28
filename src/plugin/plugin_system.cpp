@@ -1,6 +1,7 @@
 #include <vector>
 #include <filesystem>
 
+#include "api/EccoObjectGeneration.h"
 #include "api/IEccoPlugin.h"
 #include "scripts/script_system.h"
 #include "scripts/CEccoScriptSystem.h"
@@ -9,6 +10,8 @@
 #include "plugin_system.h"
 
 #include "meta_utility.h"
+#include "menu/executor/CBaseEccoExecutor.h"
+#include "storage/CPlayerStorageItem.h"
 
 
 std::vector<IEccoPlugin*> g_aryPlugins;
@@ -80,6 +83,19 @@ void LoadPlugins()
             {
                 g_aryPlugins.push_back(plugin);
                 g_aryPluginHandles.push_back(handle);
+#ifdef _WIN32
+                auto setObjectGenerations = reinterpret_cast<EccoSetObjectGenerations>(
+                    GetProcAddress(static_cast<HMODULE>(handle), "SetEccoObjectGenerations"));
+#else
+                auto setObjectGenerations = reinterpret_cast<EccoSetObjectGenerations>(
+                    dlsym(handle, "SetEccoObjectGenerations"));
+#endif
+                if (setObjectGenerations)
+                {
+                    setObjectGenerations(
+                        [](const IPlayerStorageItem* item) { return static_cast<const CPlayerStorageItem*>(item)->GetScriptGeneration(); },
+                        [](const IEccoBaseExcutor* menu) { return static_cast<const CBaseEccoExecutor*>(menu)->GetScriptGeneration(); });
+                }
                 continue;
             }
         }

@@ -1,78 +1,188 @@
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <extdll.h>
 #include <meta_api.h>
 #include "angelscript.hpp"
+#include "api/EccoObjectGeneration.h"
 #include "api/IEccoPlugin.h"
 
 extern IEccoScriptSystem* g_pScriptSystem;
 extern IEccoFuncs* g_pEccoFuncs;
 
+static EccoPlayerStorageGeneration s_playerGeneration = nullptr;
+static EccoMenuGeneration s_menuGeneration = nullptr;
+
+ECCO_API void SetEccoObjectGenerations(EccoPlayerStorageGeneration player, EccoMenuGeneration menu) {
+	s_playerGeneration = player;
+	s_menuGeneration = menu;
+}
+
 angelhook_t g_AngelHook;
 
-class IASPlayerStorageItem : public IPlayerStorageItem {
-	public:
+template <typename T>
+class ASRefCounted {
+public:
+	void AddRef() { ++m_refs; }
+	void Release() {
+		if (--m_refs == 0)
+			delete static_cast<T*>(this);
+	}
+
+private:
+	unsigned int m_refs = 1;
+};
+
+template <typename T>
+class ASObjectHandle : public ASRefCounted<T> {
+public:
+	static T* Acquire(int index, std::uint64_t generation) {
+		auto it = s_handles.find(generation);
+		if (it != s_handles.end()) {
+			it->second->AddRef();
+			return it->second;
+		}
+		auto* handle = new T(index, generation);
+		s_handles.emplace(generation, handle);
+		return handle;
+	}
+
+protected:
+	ASObjectHandle(int index, std::uint64_t generation) : m_index(index), m_generation(generation) {}
+	~ASObjectHandle() { s_handles.erase(m_generation); }
+
+	int m_index;
+	std::uint64_t m_generation;
+
+private:
+	inline static std::unordered_map<std::uint64_t, T*> s_handles;
+};
+
+class IASPlayerStorageItem : public ASObjectHandle<IASPlayerStorageItem> {
+public:
+	IASPlayerStorageItem(int index, std::uint64_t generation) : ASObjectHandle(index, generation) {}
+
+	int GetCredits() const {
+		auto* item = GetItem();
+		return item ? item->GetCredits() : 0;
+	}
+	void SetCredits(int credits) {
+		if (auto* item = GetItem())
+			item->SetCredits(credits);
+	}
+	void AddCredits(int credits) {
+		if (auto* item = GetItem())
+			item->AddCredits(credits);
+	}
+	int GetAdminLevel() const {
+		auto* item = GetItem();
+		return item ? static_cast<int>(item->GetAdminLevel()) : 0;
+	}
+	void SetAdminLevel(int level) {
+		if (auto* item = GetItem())
+			item->SetAdminLevel(static_cast<ADMIN_LEVEL>(level));
+	}
 	void GetLangAS(CString* lang) {
-		const char* l = GetLang();
-		lang->assign(l, strlen(l));
+		auto* item = GetItem();
+		const char* value = item ? item->GetLang() : "";
+		lang->assign(value, strlen(value));
 	}
 	void SetLangAS(CString* lang) {
-		SetLang(lang->c_str());
+		if (auto* item = GetItem())
+			item->SetLang(lang->c_str());
 	}
 
 	void* GetPlayerAS() {
-		return GetPlayer()->pvPrivateData;
+		auto* item = GetItem();
+		auto* player = item ? item->GetPlayer() : nullptr;
+		return player && g_pEccoFuncs->IsValidPlayer(player) ? player->pvPrivateData : nullptr;
+	}
+
+private:
+	IPlayerStorageItem* GetItem() const {
+		auto* item = g_pEccoFuncs->GetPlayerItem(m_index);
+		return item && s_playerGeneration(item) == m_generation ? item : nullptr;
 	}
 };
 
-class IASEccoBaseExcutor : public IEccoBaseExcutor {
+class IASEccoBaseExcutor : public ASObjectHandle<IASEccoBaseExcutor> {
 public:
+	IASEccoBaseExcutor(int index, std::uint64_t generation) : ASObjectHandle(index, generation) {}
+
 	void ASExcute(void* pPlayer, int selection) {
-		edict_t* plr = g_pEccoFuncs->PrivateToEdict(pPlayer);
-		if (FNullEnt(plr))
+		auto* menu = GetMenu();
+		if (!menu)
 			return;
-		Excute(plr, selection);
+		edict_t* plr = g_pEccoFuncs->PrivateToEdict(pPlayer);
+		if (!FNullEnt(plr))
+			menu->Excute(plr, selection);
 	}
 	void ASGetDisplayNameRaw(CString* str, void* pPlyaer) {
-		edict_t* plr = g_pEccoFuncs->PrivateToEdict(pPlyaer);
-		if (FNullEnt(plr))
-			return;
-		const char* name = GetDisplayNameRaw(plr);
+		auto* menu = GetMenu();
+		edict_t* plr = menu ? g_pEccoFuncs->PrivateToEdict(pPlyaer) : nullptr;
+		const char* name = FNullEnt(plr) ? "" : menu->GetDisplayNameRaw(plr);
 		str->assign(name, strlen(name));
 	}
 	void ASGetId(CString* str) {
-		const char* id = GetId();
+		auto* menu = GetMenu();
+		const char* id = menu ? menu->GetId() : "";
 		str->assign(id, strlen(id));
+	}
+	unsigned int GetIndex() const { return static_cast<unsigned int>(m_index); }
+	int GetCost() const {
+		auto* menu = GetMenu();
+		return menu ? menu->GetCost() : 0;
+	}
+
+private:
+	IEccoBaseExcutor* GetMenu() const {
+		auto* menu = g_pEccoFuncs->GetMenuExcutor(m_index);
+		return menu && s_menuGeneration(menu) == m_generation ? menu : nullptr;
 	}
 };
 
+static IASPlayerStorageItem* NewPlayerHandle(IPlayerStorageItem* item, int index) {
+	return item && s_playerGeneration ? IASPlayerStorageItem::Acquire(index, s_playerGeneration(item)) : nullptr;
+}
+
+static IASEccoBaseExcutor* NewMenuHandle(IEccoBaseExcutor* menu) {
+	return menu && s_menuGeneration ? IASEccoBaseExcutor::Acquire(static_cast<int>(menu->GetIndex()), s_menuGeneration(menu)) : nullptr;
+}
+
+void CallAngelScriptMenuHook(IEccoBaseExcutor* menu, void* player) {
+	if (auto* handle = NewMenuHandle(menu)) {
+		AS_CALL(MenuExcuted, handle, player);
+		handle->Release();
+	}
+}
+
 #pragma region TCL
-class CTCLArgItem {
-private:
+class CTCLArgItem : public ASRefCounted<CTCLArgItem> {
 public:
 	int type;
 	union {
 		int intValue;
-		const char* strValue;
 		double doubleValue;
 		float floatValue;
 		bool boolValue;
 	};
+	std::string stringValue;
 	int GetType() const { return type; }
 	int GetInt() const { return type == static_cast<int>(IEccoScriptSystem::ScriptArgType::Int) ? intValue : 0; }
 	void GetString(CString* str) {
 		if (type == static_cast<int>(IEccoScriptSystem::ScriptArgType::String))
-			str->assign(strValue, strlen(strValue));
+			str->assign(stringValue.data(), stringValue.size());
 	}
 	double GetDouble() const { return type == static_cast<int>(IEccoScriptSystem::ScriptArgType::Double) ? doubleValue : 0.0; }
 	float GetFloat() const { return type == static_cast<int>(IEccoScriptSystem::ScriptArgType::Float) ? floatValue : 0.0f; }
 	bool GetBoolean() const { return type == static_cast<int>(IEccoScriptSystem::ScriptArgType::Boolean) ? boolValue : false; }
 };
-class CTCLArgList {
+class CTCLArgList : public ASRefCounted<CTCLArgList> {
 public:
 	~CTCLArgList() {
 		for (auto arg : m_aryArgs) {
-			delete arg;
+			arg->Release();
 		}
 	}
 	size_t GetSize() {
@@ -81,7 +191,9 @@ public:
 	CTCLArgItem* GetItem(size_t index) {
 		if (index >= GetSize())
 			return nullptr;
-		return m_aryArgs[index];
+		auto* item = m_aryArgs[index];
+		item->AddRef();
+		return item;
 	}
 	void Push(CTCLArgItem* item) {
 		m_aryArgs.push_back(item);
@@ -113,21 +225,19 @@ public:
 	}
 public:
 	IASPlayerStorageItem* GetPlayerStorage(int index){
-		edict_t* pent = INDEXENT(index);
-		if (FNullEnt(pent))
+		if (index < 1 || index > gpGlobals->maxClients)
 			return nullptr;
-		return reinterpret_cast<IASPlayerStorageItem*>(g_pEccoFuncs->GetPlayerItem(index));
+		return NewPlayerHandle(g_pEccoFuncs->GetPlayerItem(index), index);
 	}
 	IASPlayerStorageItem* GetPlayerStoragePrivate(void* player) {
 		edict_t* plr = g_pEccoFuncs->PrivateToEdict(player);
 		if (FNullEnt(plr))
 			return nullptr;
 		int index = ENTINDEX(plr);
-		return reinterpret_cast<IASPlayerStorageItem*>(g_pEccoFuncs->GetPlayerItem(index));
+		return GetPlayerStorage(index);
 	}
 	IASEccoBaseExcutor* GetMenuByIndex(int index) {
-		auto menu = g_pEccoFuncs->GetMenuExcutor(index);
-		return static_cast<IASEccoBaseExcutor*>(menu);
+		return NewMenuHandle(g_pEccoFuncs->GetMenuExcutor(index));
 	}
 
 	void RegisterEccoScriptFunction(CString* name, CString* args, CString* description, aslScriptFunction* asfunc) {
@@ -160,6 +270,23 @@ public:
 			if (!as_engine)
 				return IEccoScriptSystem::Result::Error;
 			asIScriptContext* ctx = as_engine->RequestContext();
+			if (!ctx)
+				return IEccoScriptSystem::Result::Error;
+			auto as_func = reinterpret_cast<asIScriptFunction*>(user_args);
+			if (ctx->Prepare(as_func) < 0) {
+				as_engine->ReturnContext(ctx);
+				return IEccoScriptSystem::Result::Error;
+			}
+			auto* playerHandle = NewPlayerHandle(item, index);
+			auto* menuHandle = NewMenuHandle(menu);
+			if (!playerHandle || !menuHandle) {
+				if (playerHandle)
+					playerHandle->Release();
+				if (menuHandle)
+					menuHandle->Release();
+				as_engine->ReturnContext(ctx);
+				return IEccoScriptSystem::Result::Error;
+			}
 			CTCLArgList* pArgList = new CTCLArgList();
 			int remain_argc = argc - 2;
 			for(int i = 0; i < remain_argc; i++) {
@@ -171,7 +298,7 @@ public:
 					break;
 				case IEccoScriptSystem::ScriptArgType::String:
 					arg->type = static_cast<int>(IEccoScriptSystem::ScriptArgType::String);
-					arg->strValue = argv[i + 2]->strValue;
+					arg->stringValue = argv[i + 2]->strValue;
 					break;
 				case IEccoScriptSystem::ScriptArgType::Double:
 					arg->type = static_cast<int>(IEccoScriptSystem::ScriptArgType::Double);
@@ -191,16 +318,18 @@ public:
 				}
 				pArgList->Push(arg);
 			}
-			auto as_func = reinterpret_cast<asIScriptFunction*>(user_args);
-			ctx->Prepare(as_func);
-			ctx->SetArgObject(0, item);
-			ctx->SetArgObject(1, menu);
-			ctx->SetArgObject(2, pArgList);
-			ctx->Execute();
-			byte ret = ctx->GetReturnByte();
-			g_pScriptSystem->SetObjectResult(g_pScriptSystem->NewBooleanObject(ret));
-			delete pArgList;
+			const bool finished = ctx->SetArgObject(0, playerHandle) >= 0 &&
+				ctx->SetArgObject(1, menuHandle) >= 0 &&
+				ctx->SetArgObject(2, pArgList) >= 0 &&
+				ctx->Execute() == asEXECUTION_FINISHED;
+			const bool result = finished && ctx->GetReturnByte();
 			as_engine->ReturnContext(ctx);
+			pArgList->Release();
+			menuHandle->Release();
+			playerHandle->Release();
+			if (!finished)
+				return IEccoScriptSystem::Result::Error;
+			interp->SetObjectResult(interp->NewBooleanObject(result));
 			return IEccoScriptSystem::Result::OK;
 			}, func->asfunc);
 	}
@@ -236,7 +365,8 @@ void CleanASTCLFuncs() {
 void RegisterAngelScriptMethods(){
 	ASEXT_RegisterDocInitCallback([](CASDocumentation* pASDoc) {
 		asSFuncPtr reg;
-		ASEXT_RegisterObjectType(pASDoc, "Ecco player storage", "CEccoPlayerStorage", 0, asOBJ_REF | asOBJ_NOCOUNT);
+		ASEXT_RegisterObjectType(pASDoc, "Ecco player storage", "CEccoPlayerStorage", 0, asOBJ_REF);
+		RegisteRefObject<IASPlayerStorageItem>(pASDoc, "CEccoPlayerStorage");
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get player credits", "CEccoPlayerStorage", "int GetCredits()", IASPlayerStorageItem, GetCredits, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Set player credits", "CEccoPlayerStorage", "void SetCredits(int credits)", IASPlayerStorageItem, SetCredits, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Add player credits", "CEccoPlayerStorage", "void AddCredits(int credits)", IASPlayerStorageItem, AddCredits, asCALL_THISCALL);
@@ -246,7 +376,8 @@ void RegisterAngelScriptMethods(){
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Set player ecco admin level", "CEccoPlayerStorage", "void SetAdminLevel(int level)", IASPlayerStorageItem, SetAdminLevel, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get player", "CEccoPlayerStorage", "CBasePlayer@ GetPlayer()", IASPlayerStorageItem, GetPlayerAS, asCALL_THISCALL);
 
-		ASEXT_RegisterObjectType(pASDoc, "Ecco menu excutor", "CEccoMenuExcutor", 0, asOBJ_REF | asOBJ_NOCOUNT);
+		ASEXT_RegisterObjectType(pASDoc, "Ecco menu excutor", "CEccoMenuExcutor", 0, asOBJ_REF);
+		RegisteRefObject<IASEccoBaseExcutor>(pASDoc, "CEccoMenuExcutor");
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Excute a ecco menu", "CEccoMenuExcutor", "void Excute(CBasePlayer@ pPlayer, int selection)", IASEccoBaseExcutor, ASExcute, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get display name to a player", "CEccoMenuExcutor", "void GetDisplayName(string& out display, CBasePlayer@ pPlayer)", IASEccoBaseExcutor, ASGetDisplayNameRaw, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get Id", "CEccoMenuExcutor", "void GetId(string& out id)", IASEccoBaseExcutor, ASGetId, asCALL_THISCALL);
@@ -263,7 +394,8 @@ void RegisterAngelScriptMethods(){
 		ASEXT_RegisterEnumValue(pASDoc, "Boolean type", "TCLArgsType", "Boolean", static_cast<int>(IEccoScriptSystem::ScriptArgType::Boolean));
 
 		// 注册AS回调到TCL
-		ASEXT_RegisterObjectType(pASDoc, "Ecco call arg class", "CTCLArgItem", 0, asOBJ_REF | asOBJ_NOCOUNT);
+		ASEXT_RegisterObjectType(pASDoc, "Ecco call arg class", "CTCLArgItem", 0, asOBJ_REF);
+		RegisteRefObject<CTCLArgItem>(pASDoc, "CTCLArgItem");
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get argument type", "CTCLArgItem", "int GetType() const", CTCLArgItem, GetType, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get integer argument", "CTCLArgItem", "int GetInt() const", CTCLArgItem, GetInt, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get string argument", "CTCLArgItem", "void GetString(string&out str)", CTCLArgItem, GetString, asCALL_THISCALL);
@@ -271,7 +403,8 @@ void RegisterAngelScriptMethods(){
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get float argument", "CTCLArgItem", "float GetFloat() const", CTCLArgItem, GetFloat, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get boolean argument", "CTCLArgItem", "bool GetBoolean() const", CTCLArgItem, GetBoolean, asCALL_THISCALL);
 
-		ASEXT_RegisterObjectType(pASDoc, "Ecco call arg list", "CTCLArgList", 0, asOBJ_REF | asOBJ_NOCOUNT);
+		ASEXT_RegisterObjectType(pASDoc, "Ecco call arg list", "CTCLArgList", 0, asOBJ_REF);
+		RegisteRefObject<CTCLArgList>(pASDoc, "CTCLArgList");
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get size", "CTCLArgList", "uint GetSize() const", CTCLArgList, GetSize, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get argument", "CTCLArgList", "CTCLArgItem@ GetItem(uint index) const", CTCLArgList, GetItem, asCALL_THISCALL);
 		REGISTE_OBJMETHODEX(reg, pASDoc, "Get argument", "CTCLArgList", "CTCLArgItem@ opIndex(uint index)", CTCLArgList, GetItem, asCALL_THISCALL);
