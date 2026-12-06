@@ -134,22 +134,24 @@ public:
     std::int64_t m_iLastCredits = 0;
 
 private:
-    static ReadResult ReadDataFromPath(const std::string& path, const std::string& fallbackSteamId, save_data_t& outData);
-    static void       ApplyDeferredOpsToRecord(save_data_t& record, const PendingMergeOps& ops, CPlayerStorageItem* player = nullptr);
-    void              ResetToDefaultState(const std::string& steamId, int startScore);
-    void              ApplyPostLoadResetIfNeeded(int startScore);
-    void              ApplyCredits(int amount, bool isAbsoluteSet);
-    ReadResult        ReadData();
-    bool              TryResolvePendingRead();
-    bool              TrySaveData();
-    void              MarkDirty();
+    static ReadResult  ReadDataFromPath(const std::string& path, const std::string& fallbackSteamId, save_data_t& outData);
+    static void        ApplyDeferredOpsToRecord(save_data_t& record, const PendingMergeOps& ops, CPlayerStorageItem* player = nullptr);
+    static save_data_t DefaultSaveData(const std::string& steamId, int startScore);
+    void               ApplyPostLoadResetIfNeeded(int startScore);
+    void               ApplyCredits(int amount, bool isAbsoluteSet);
+    ReadResult         ReadData();
+    void               ReplayDeferredOps(const save_data_t& baseline, bool dirty);
+    bool               TryResolvePendingRead();
+    bool               TrySaveData();
+    void               MarkDirty();
 
 private:
     inline static std::uint64_t s_lastScriptGeneration = 0;
     const std::uint64_t         m_scriptGeneration     = ++s_lastScriptGeneration;
 
-    bool            m_bDirty      = false;
-    bool            m_bReadFailed = false;
+    bool            m_bDirty                = false;
+    bool            m_bReadFailed           = false;
+    bool            m_bReplayingDeferredOps = false;
     PendingMergeOps m_deferredOps{};
     float           m_fLastSaveTime = 0;
 };

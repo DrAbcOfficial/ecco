@@ -218,6 +218,33 @@ int main(int argc, char** argv)
         Check(state.calls == 1, "issue13 callback was not invoked on parse failures");
         Check(leakedAllocs == 0, "issue13 zero C++ heap allocations leaked across repeated later-arg parse failures");
 
+        struct FrameAbort
+        {
+            int token;
+        };
+        constexpr int abortToken = 42;
+        scriptSys.CreateCommand("abort_frame", "", "abort the host frame", [](IEccoScriptSystem*, int, IEccoScriptSystem::ScriptContent* const*, void*) -> IEccoScriptSystem::Result {
+            throw FrameAbort{abortToken};
+        });
+        scriptSys.CreateCommand("nested_eval", "", "evaluate a nested script", [](IEccoScriptSystem* system, int, IEccoScriptSystem::ScriptContent* const*, void*) {
+            return system->Eval("catch {abort_frame}; set ran_after_inner_abort 1");
+        });
+        bool caughtFrameAbort = false;
+        try
+        {
+            scriptSys.Eval("catch {nested_eval}; set ran_after_outer_abort 1");
+        }
+        catch (const FrameAbort& abort)
+        {
+            caughtFrameAbort = abort.token == abortToken;
+        }
+        Check(caughtFrameAbort, "nested Tcl evaluation propagates the original C++ exception");
+        Check(!scriptSys.IsActive(), "Tcl completed its own stack cleanup before the exception escaped");
+        Check(scriptSys.GetValue("ran_after_inner_abort") == nullptr && scriptSys.GetValue("ran_after_outer_abort") == nullptr,
+              "Tcl catch cannot resume either evaluation after a frame abort");
+        Check(scriptSys.Eval("test_multi 42 3.5 1.25 hello") == IEccoScriptSystem::Result::OK && state.calls == 2,
+              "the interpreter can run the next command after an abort");
+
         scriptSys.RemoveCommand("test_multi");
     }
     UnloadTCLLibrary();

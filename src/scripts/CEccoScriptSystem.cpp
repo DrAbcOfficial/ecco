@@ -6,6 +6,7 @@
 #include <vector>
 #include <sstream>
 #include <algorithm>
+#include <exception>
 
 #include "tcl_dynamic.h"
 #undef DLLEXPORT
@@ -21,6 +22,26 @@ static Tcl_Interp* s_pTclinterp          = nullptr;
 static bool        s_acceptingCommands   = false;
 static char        s_szLibpath[MAX_PATH] = {0};
 static char        s_szPkgpath[MAX_PATH] = {0};
+
+namespace
+{
+struct TclEvaluationScope
+{
+    TclEvaluationScope() : previous(current)
+    {
+        if (!current)
+            current = &exception;
+    }
+    ~TclEvaluationScope() { current = previous; }
+
+    TclEvaluationScope(const TclEvaluationScope&)            = delete;
+    TclEvaluationScope& operator=(const TclEvaluationScope&) = delete;
+
+    static inline thread_local std::exception_ptr* current = nullptr;
+    std::exception_ptr* const                      previous;
+    std::exception_ptr                             exception;
+};
+} // namespace
 
 struct CScriptCommandBinding;
 
@@ -182,6 +203,7 @@ void CEccoScriptSystem::Reset()
 
 // TCL命令处理器 - 公共逻辑提取
 int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* interp, int argc, const char* argv[])
+try
 {
     const auto   cmd        = static_cast<CScriptCommandBinding*>(clientData)->command;
     const size_t given_args = static_cast<size_t>(argc - 1);
@@ -294,6 +316,19 @@ int CEccoScriptSystem::TclCommandHandler(ClientData clientData, Tcl_Interp* inte
     return static_cast<int>(ret);
 }
 
+catch (...)
+{
+    // 先让 Tcl 展开自身的求值栈，再从 C++ 的 Eval 传回原始异常。
+    auto* exception = TclEvaluationScope::current;
+    if (!exception || !*exception)
+    {
+        if (exception)
+            *exception = std::current_exception();
+        Tcl_CancelEval(interp, nullptr, nullptr, TCL_CANCEL_UNWIND);
+    }
+    return TCL_ERROR;
+}
+
 void CEccoScriptSystem::ReregisterCommands()
 {
     const auto commands = s_mapCommands;
@@ -372,7 +407,16 @@ void CEccoScriptSystem::RemoveCommand(const char* name)
 }
 CEccoScriptSystem::Result CEccoScriptSystem::Eval(const char* content)
 {
-    auto result = Tcl_Eval(s_pTclinterp, content);
+    TclEvaluationScope evaluation;
+    auto               releaseScript = [](Tcl_Obj* script) {
+        Tcl_DecrRefCount(script);
+    };
+    std::unique_ptr<Tcl_Obj, decltype(releaseScript)> script(Tcl_NewStringObj(content, TCL_INDEX_NONE), releaseScript);
+    Tcl_IncrRefCount(script.get());
+    // 对象求值结束于最外层时，Tcl 会清除取消标志，让下一次求值可继续使用解释器。
+    auto result = Tcl_EvalObjEx(s_pTclinterp, script.get(), 0);
+    if (*TclEvaluationScope::current)
+        std::rethrow_exception(*TclEvaluationScope::current);
     if (result == TCL_ERROR)
     {
         const char* errorInfo = Tcl_GetVar(s_pTclinterp, "errorInfo", TCL_GLOBAL_ONLY);

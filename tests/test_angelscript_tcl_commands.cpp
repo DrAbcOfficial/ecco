@@ -4,12 +4,15 @@
 #include <asext_api.h>
 
 #include "angelscript/angelscript.hpp"
+#include "api/EccoObjectGeneration.h"
 #include "api/IEccoPlugin.h"
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <new>
 #include <string>
 
 IMPORT_ASEXT_API_DEFINE()
@@ -25,7 +28,35 @@ gamedll_funcs_t*    gpGamedllFuncs  = nullptr;
 mutil_funcs_t*      gpMetaUtilFuncs = nullptr;
 plugin_info_t*      gpPlugin_info   = nullptr;
 
-extern void CleanASTCLFuncs();
+extern void     CleanASTCLFuncs();
+extern "C" void SetEccoObjectGenerations(EccoPlayerStorageGeneration player, EccoMenuGeneration menu);
+
+class IASEccoBaseExcutor;
+
+namespace
+{
+void* g_menuHandleToTrack;
+bool  g_menuHandleReleased;
+} // namespace
+
+void* operator new(std::size_t size)
+{
+    if (auto* memory = std::malloc(size ? size : 1))
+        return memory;
+    throw std::bad_alloc();
+}
+
+void operator delete(void* memory) noexcept
+{
+    if (memory && memory == g_menuHandleToTrack)
+    {
+        g_menuHandleReleased = true;
+        g_menuHandleToTrack  = nullptr;
+    }
+    std::free(memory);
+}
+
+void operator delete(void* memory, std::size_t) noexcept { ::operator delete(memory); }
 
 namespace
 {
@@ -183,6 +214,50 @@ void MockRegisterEnum(CASDocumentation*, const char*, const char*, int) {}
 void MockRegisterEnumValue(CASDocumentation*, const char*, const char*, const char*, int) {}
 void MockRegisterFuncDef(CASDocumentation*, const char*, const char*) {}
 
+class MockMenu final : public IEccoBaseExcutor
+{
+public:
+    void        Excute(edict_t*, int) override {}
+    const char* GetDisplayNameRaw(edict_t*) override { return "test menu"; }
+    const char* GetId() override { return "test_menu"; }
+    size_t      GetIndex() override { return 1; }
+    int         GetCost() const override { return 0; }
+};
+
+struct FrameAbort
+{};
+
+void ThrowFromMenuHook(void*, int argCount, ...)
+{
+    std::va_list args;
+    va_start(args, argCount);
+    g_menuHandleToTrack = va_arg(args, IASEccoBaseExcutor*);
+    va_end(args);
+    throw FrameAbort{};
+}
+
+void TestAbortedMenuHook()
+{
+    fnASEXT_CallHook callback = ThrowFromMenuHook;
+    MockMenu         menu;
+    SetEccoObjectGenerations(nullptr, +[](const IEccoBaseExcutor*) -> std::uint64_t { return 1; });
+    g_AngelHook.MenuExcuted = &menu;
+    ASEXT_CallHook          = &callback;
+    bool caughtFrameAbort   = false;
+    try
+    {
+        CallAngelScriptMenuHook(&menu, nullptr);
+    }
+    catch (const FrameAbort&)
+    {
+        caughtFrameAbort = true;
+    }
+    Check(caughtFrameAbort && g_menuHandleReleased, "frame abort propagates after releasing the menu hook handle");
+    ASEXT_CallHook          = nullptr;
+    g_AngelHook.MenuExcuted = nullptr;
+    SetEccoObjectGenerations(nullptr, nullptr);
+}
+
 void MockRegisterGlobalProperty(CASDocumentation*, const char*, const char* decl, void* ptr)
 {
     if (decl && std::strstr(decl, "g_EccoFuncs") != nullptr)
@@ -217,6 +292,7 @@ int main()
 
     Check(RegisterAngelScriptMethods(), "register AngelScript methods");
     Check(g_eccoFuncsObj && g_registerTclFn && g_unregisterTclFn, "captured RegisterTCLFunction and UnregisteTCLFunction bindings");
+    TestAbortedMenuHook();
 
     MockCString args("int player, int menu");
     MockCString desc("long command test");
