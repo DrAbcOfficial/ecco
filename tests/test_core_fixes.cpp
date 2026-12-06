@@ -1054,6 +1054,63 @@ void TestDeferredRecovery(const std::filesystem::path& storeDir)
     config->StorePlayerScore = 2;
     for (bool reconnect : {false, true})
     {
+        struct FrameAbort
+        {};
+        static bool abortSecondChange;
+        static int  replayCalls;
+        const auto  abortingHook = +[](IPlayerStorageItem* item, int, int&) {
+            if (++replayCalls == 2 && abortSecondChange)
+            {
+                item->SetAdminLevel(ADMIN_LEVEL::OWNER);
+                item->SaveData();
+                throw FrameAbort{};
+            }
+        };
+
+        block();
+        AddHook(Hook_Type::ON_PLAYER_CREDITS_CHANGED, reinterpret_cast<void*>(abortingHook));
+        auto* item = GetPlayerStorageItem(player);
+        item->AddCredits(10);
+        item->AddCredits(20);
+        const int provisionalCredits = item->GetCredits();
+        if (reconnect)
+            StorageClientDisconnectHandle(player);
+        restore();
+        abortSecondChange     = true;
+        replayCalls           = 0;
+        bool caughtFrameAbort = false;
+        try
+        {
+            if (reconnect)
+                StorageClientPutinServerHandle(player);
+            else
+                StorageFlushAllDirty();
+        }
+        catch (const FrameAbort&)
+        {
+            caughtFrameAbort = true;
+        }
+        item = GetPlayerStorageItem(player);
+        Check(caughtFrameAbort && item && item->HasPendingReadError(), "aborted replay keeps the pending read state");
+        Check(item->GetCredits() == (reconnect ? original.Credits : provisionalCredits) && item->GetAdminLevel() == ADMIN_LEVEL::NONE,
+              "aborted replay restores the live record");
+        RawSaveData onDisk{};
+        {
+            std::ifstream input(path, std::ios::binary);
+            input.read(reinterpret_cast<char*>(&onDisk), sizeof(onDisk));
+            Check(input.good() && onDisk.Credits == original.Credits && onDisk.Admin == original.Admin,
+                  "reentrant save did not persist a partial replay");
+        }
+        abortSecondChange = false;
+        replayCalls       = 0;
+        StorageFlushAllDirty();
+        Check(!item->HasPendingReadError() && replayCalls == 2 && item->GetCredits() == original.Credits + 30,
+              "next flush retries the complete batch from the disk balance");
+        RemoveHook(Hook_Type::ON_PLAYER_CREDITS_CHANGED, reinterpret_cast<void*>(abortingHook));
+        StorageClientDisconnectHandle(player);
+    }
+    for (bool reconnect : {false, true})
+    {
         block();
         oldBalances.clear();
         AddHook(Hook_Type::ON_PLAYER_CREDITS_CHANGED, reinterpret_cast<void*>(hook));

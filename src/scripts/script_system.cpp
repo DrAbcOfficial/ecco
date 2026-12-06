@@ -45,6 +45,33 @@ void ShutdownScriptSystem()
 
 IEccoScriptSystem::Result EvalScriptContent(edict_t* caller, CEccoScriptExecutor* pexcuter)
 {
+    struct ResetScriptScope
+    {
+        CEccoScriptSystem* system;
+
+        void Finish()
+        {
+            auto* current = system;
+            system        = nullptr;
+            if (!current->IsActive())
+                current->Reset();
+        }
+
+        ~ResetScriptScope()
+        {
+            if (!system)
+                return;
+            try
+            {
+                Finish();
+            }
+            catch (...)
+            {
+                // 保留正在展开的原始宿主异常。
+            }
+        }
+    } resetScope{g_ScriptSystem};
+
     g_ScriptSystem->ResetEnviroment();
     auto caller_index = g_ScriptSystem->NewIntObject(ENTINDEX(caller));
     g_ScriptSystem->SetValue("caller_index", caller_index);
@@ -56,7 +83,7 @@ IEccoScriptSystem::Result EvalScriptContent(edict_t* caller, CEccoScriptExecutor
         auto obj = g_ScriptSystem->GetValue("result");
         ret      = static_cast<IEccoScriptSystem::Result>(g_ScriptSystem->GetValueInt(obj));
     }
-    g_ScriptSystem->Reset();
+    resetScope.Finish();
     return ret;
 }
 

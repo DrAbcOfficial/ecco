@@ -93,7 +93,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 mmfg_assign_source_groups(ecco_entity_op)
 
-function(ecco_configure_extension target output_name)
+function(ecco_configure_extension target output_name enable_exceptions)
     set_target_properties(${target} PROPERTIES
         OUTPUT_NAME "${output_name}"
         PREFIX ""
@@ -108,6 +108,9 @@ function(ecco_configure_extension target output_name)
             $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
         )
         target_compile_options(${target} PRIVATE /W3 /Zi /MP)
+        if(enable_exceptions)
+            target_compile_options(${target} PRIVATE /EHsc)
+        endif()
         target_link_options(${target} PRIVATE /DEBUG)
         set_target_properties(${target} PROPERTIES
             PDB_NAME "${output_name}"
@@ -121,17 +124,24 @@ function(ecco_configure_extension target output_name)
         )
         if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             target_compile_options(${target} PRIVATE
-                -m64 -fno-exceptions -fno-rtti -fvisibility=hidden -g
+                -m64 -fno-rtti -fvisibility=hidden -g
                 $<$<NOT:$<CONFIG:Debug>>:-O2>
             )
-            target_link_options(${target} PRIVATE -m64 -static-libgcc -static-libstdc++)
+            target_link_options(${target} PRIVATE -m64)
         else()
             target_compile_options(${target} PRIVATE
                 -m32 -march=i686 -mtune=generic -msse -msse2
-                -fno-exceptions -fno-rtti -fvisibility=hidden -g
+                -fno-rtti -fvisibility=hidden -g
                 $<$<NOT:$<CONFIG:Debug>>:-O2>
             )
-            target_link_options(${target} PRIVATE -m32 -static-libgcc -static-libstdc++)
+            target_link_options(${target} PRIVATE -m32)
+        endif()
+        if(enable_exceptions)
+            # GoldSrc frame aborts unwind across the extension and host with the shared C++ runtime.
+            target_compile_options(${target} PRIVATE -fexceptions)
+        else()
+            target_compile_options(${target} PRIVATE -fno-exceptions)
+            target_link_options(${target} PRIVATE -static-libgcc -static-libstdc++)
         endif()
     endif()
     install(TARGETS ${target}
@@ -239,7 +249,7 @@ mmfg_assign_source_groups(ecco)
 add_library(ecco_base SHARED
     extensions/base/plugin.cpp
 )
-ecco_configure_extension(ecco_base base)
+ecco_configure_extension(ecco_base base FALSE)
 target_include_directories(ecco_base PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
@@ -254,7 +264,7 @@ add_library(ecco_angelscript SHARED
     extensions/angelscript/angelscript/angelscript.cpp
     extensions/angelscript/angelscript/angelscript.hpp
 )
-ecco_configure_extension(ecco_angelscript angelscript)
+ecco_configure_extension(ecco_angelscript angelscript TRUE)
 target_include_directories(ecco_angelscript PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/extensions/angelscript"

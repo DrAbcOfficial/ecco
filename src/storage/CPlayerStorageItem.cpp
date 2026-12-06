@@ -321,14 +321,14 @@ bool CPlayerStorageItem::WriteSaveDataAtomically(const std::string& path, const 
     return true;
 }
 
-void CPlayerStorageItem::ResetToDefaultState(const std::string& steamId, int startScore)
+CPlayerStorageItem::save_data_t CPlayerStorageItem::DefaultSaveData(const std::string& steamId, int startScore)
 {
-    m_saveData = save_data_t{};
-    strncpy(m_saveData.SteamId, steamId.c_str(), sizeof(m_saveData.SteamId) - 1);
-    m_saveData.SteamId[sizeof(m_saveData.SteamId) - 1] = '\0';
-    m_saveData.Credits                                 = ClampCredits(startScore);
-    m_saveData.Admin                                   = static_cast<short>(ADMIN_LEVEL::NONE);
-    m_saveData.Flags                                   = static_cast<unsigned long long>(STORAGE_FLAGS::NONE);
+    save_data_t data{};
+    strncpy(data.SteamId, steamId.c_str(), sizeof(data.SteamId) - 1);
+    data.Credits = ClampCredits(startScore);
+    data.Admin   = static_cast<short>(ADMIN_LEVEL::NONE);
+    data.Flags   = static_cast<unsigned long long>(STORAGE_FLAGS::NONE);
+    return data;
 }
 
 void CPlayerStorageItem::ApplyPostLoadResetIfNeeded(int startScore)
@@ -360,7 +360,7 @@ void CPlayerStorageItem::Load(const PendingSaveSnapshot* pendingSnapshot, const 
     extern bool       g_bIsSeriesMap;
     const std::string steamId    = GetPlayerSteamId(m_pPlayer);
     const int         startScore = ClampCredits(GetEccoConfig()->PlayerStartScore);
-    ResetToDefaultState(steamId, startScore);
+    m_saveData                   = DefaultSaveData(steamId, startScore);
 
     m_szStoragePath                        = BuildStoragePath(steamId);
     const std::filesystem::path storageDir = std::filesystem::path(m_szStoragePath).parent_path();
@@ -397,8 +397,9 @@ void CPlayerStorageItem::Load(const PendingSaveSnapshot* pendingSnapshot, const 
     {
         if (pendingMerge)
         {
-            ApplyDeferredOpsToRecord(m_saveData, *pendingMerge, this);
-            m_bDirty = true;
+            m_deferredOps = *pendingMerge;
+            m_bReadFailed = true;
+            ReplayDeferredOps(m_saveData, true);
         }
         ApplyPostLoadResetIfNeeded(startScore);
         FlagSelf();
@@ -408,7 +409,7 @@ void CPlayerStorageItem::Load(const PendingSaveSnapshot* pendingSnapshot, const 
     else if (readResult == ReadResult::IoError)
     {
         // 读取发生 I/O 失败时保留原文件，阻止用默认状态覆盖磁盘上的有效存档，待恢复可读后重试。
-        ResetToDefaultState(steamId, startScore);
+        m_saveData    = DefaultSaveData(steamId, startScore);
         m_bReadFailed = true;
         m_bDirty      = false;
         if (pendingMerge)
@@ -424,10 +425,12 @@ void CPlayerStorageItem::Load(const PendingSaveSnapshot* pendingSnapshot, const 
     else
     {
         // 文件不存在或内容校验损坏：使用默认新玩家状态并落盘。
-        ResetToDefaultState(steamId, startScore);
+        m_saveData = DefaultSaveData(steamId, startScore);
         if (pendingMerge)
         {
-            ApplyDeferredOpsToRecord(m_saveData, *pendingMerge, this);
+            m_deferredOps = *pendingMerge;
+            m_bReadFailed = true;
+            ReplayDeferredOps(m_saveData, true);
             ApplyPostLoadResetIfNeeded(startScore);
         }
         FlagSelf();
@@ -492,17 +495,46 @@ bool CPlayerStorageItem::TryResolvePendingRead()
     if (!m_bReadFailed)
         return true;
 
-    const ReadResult readResult = ReadData();
+    save_data_t      baseline{};
+    const ReadResult readResult = ReadDataFromPath(m_szStoragePath, m_deferredOps.steamId, baseline);
     if (readResult == ReadResult::IoError)
         return false;
     if (readResult != ReadResult::Ok)
-        ResetToDefaultState(m_deferredOps.steamId, m_deferredOps.startScore);
-    m_bReadFailed = false;
-    m_bDirty      = readResult != ReadResult::Ok || m_deferredOps.HasAnyChange();
-    ApplyDeferredOpsToRecord(m_saveData, m_deferredOps, this);
-    m_deferredOps = {};
+        baseline = DefaultSaveData(m_deferredOps.steamId, m_deferredOps.startScore);
+    ReplayDeferredOps(baseline, readResult != ReadResult::Ok || m_deferredOps.HasAnyChange());
     FlagSelf();
     return true;
+}
+
+void CPlayerStorageItem::ReplayDeferredOps(const save_data_t& baseline, bool dirty)
+{
+    // 回调看到正在回放的余额。若宿主中止，恢复在线状态并保留整批操作供下次重试。
+    struct ReplayGuard
+    {
+        CPlayerStorageItem& item;
+        save_data_t         previousData;
+        bool                previousDirty;
+        bool                committed = false;
+
+        ~ReplayGuard()
+        {
+            item.m_bReplayingDeferredOps = false;
+            if (!committed)
+            {
+                item.m_saveData    = previousData;
+                item.m_bDirty      = previousDirty;
+                item.m_bReadFailed = true;
+            }
+        }
+    } guard{*this, m_saveData, m_bDirty};
+
+    m_bReplayingDeferredOps = true;
+    m_bReadFailed           = false;
+    m_saveData              = baseline;
+    m_bDirty                = dirty;
+    ApplyDeferredOpsToRecord(m_saveData, m_deferredOps, this);
+    m_deferredOps   = {};
+    guard.committed = true;
 }
 
 CPlayerStorageItem::PendingMergeOps CPlayerStorageItem::CapturePendingMergeOps() const
@@ -515,6 +547,8 @@ CPlayerStorageItem::PendingMergeOps CPlayerStorageItem::CapturePendingMergeOps()
 
 bool CPlayerStorageItem::TrySaveData()
 {
+    if (m_bReplayingDeferredOps)
+        return false;
     if (m_bReadFailed && !TryResolvePendingRead())
     {
         return false;

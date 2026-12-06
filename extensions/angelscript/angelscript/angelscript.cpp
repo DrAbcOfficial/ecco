@@ -1,3 +1,4 @@
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +23,14 @@ ECCO_API void SetEccoObjectGenerations(EccoPlayerStorageGeneration player, EccoM
 angelhook_t g_AngelHook;
 
 template <typename T>
+struct ReleaseASReference {
+	void operator()(T* object) const noexcept { object->Release(); }
+};
+
+template <typename T>
+using ScopedASReference = std::unique_ptr<T, ReleaseASReference<T>>;
+
+template <typename T>
 class ASRefCounted {
 public:
 	void AddRef() { ++m_refs; }
@@ -43,9 +52,9 @@ public:
 			it->second->AddRef();
 			return it->second;
 		}
-		auto* handle = new T(index, generation);
-		s_handles.emplace(generation, handle);
-		return handle;
+		ScopedASReference<T> handle(new T(index, generation));
+		s_handles.emplace(generation, handle.get());
+		return handle.release();
 	}
 
 protected:
@@ -151,9 +160,8 @@ static IASEccoBaseExcutor* NewMenuHandle(IEccoBaseExcutor* menu) {
 }
 
 void CallAngelScriptMenuHook(IEccoBaseExcutor* menu, void* player) {
-	if (auto* handle = NewMenuHandle(menu)) {
-		AS_CALL(MenuExcuted, handle, player);
-		handle->Release();
+	if (ScopedASReference<IASEccoBaseExcutor> handle(NewMenuHandle(menu)); handle) {
+		AS_CALL(MenuExcuted, handle.get(), player);
 	}
 }
 
@@ -287,28 +295,25 @@ public:
 			}
 			if (!as_engine)
 				return IEccoScriptSystem::Result::Error;
-			asIScriptContext* ctx = as_engine->RequestContext();
+			ScopedASReference<IASPlayerStorageItem> playerHandle;
+			ScopedASReference<IASEccoBaseExcutor> menuHandle;
+			ScopedASReference<CTCLArgList> argList;
+			// 先归还上下文，再释放参数句柄，保持上下文清理期间的引用有效。
+			auto returnContext = [as_engine](asIScriptContext* ctx) noexcept { as_engine->ReturnContext(ctx); };
+			std::unique_ptr<asIScriptContext, decltype(returnContext)> ctx(as_engine->RequestContext(), returnContext);
 			if (!ctx)
 				return IEccoScriptSystem::Result::Error;
 			auto as_func = reinterpret_cast<asIScriptFunction*>(user_args);
-			if (ctx->Prepare(as_func) < 0) {
-				as_engine->ReturnContext(ctx);
+			if (ctx->Prepare(as_func) < 0)
 				return IEccoScriptSystem::Result::Error;
-			}
-			auto* playerHandle = NewPlayerHandle(item, index);
-			auto* menuHandle = NewMenuHandle(menu);
-			if (!playerHandle || !menuHandle) {
-				if (playerHandle)
-					playerHandle->Release();
-				if (menuHandle)
-					menuHandle->Release();
-				as_engine->ReturnContext(ctx);
+			playerHandle.reset(NewPlayerHandle(item, index));
+			menuHandle.reset(NewMenuHandle(menu));
+			if (!playerHandle || !menuHandle)
 				return IEccoScriptSystem::Result::Error;
-			}
-			CTCLArgList* pArgList = new CTCLArgList();
+			argList.reset(new CTCLArgList());
 			int remain_argc = argc - 2;
 			for(int i = 0; i < remain_argc; i++) {
-				CTCLArgItem* arg = new CTCLArgItem();
+				ScopedASReference<CTCLArgItem> arg(new CTCLArgItem());
 				switch (argv[i + 2]->type) {
 				case IEccoScriptSystem::ScriptArgType::Int:
 					arg->type = static_cast<int>(IEccoScriptSystem::ScriptArgType::Int);
@@ -334,17 +339,14 @@ public:
 					arg->type = static_cast<int>(IEccoScriptSystem::ScriptArgType::Unknown);
 					break;
 				}
-				pArgList->Push(arg);
+				argList->Push(arg.get());
+				arg.release();
 			}
-			const bool finished = ctx->SetArgObject(0, playerHandle) >= 0 &&
-				ctx->SetArgObject(1, menuHandle) >= 0 &&
-				ctx->SetArgObject(2, pArgList) >= 0 &&
+			const bool finished = ctx->SetArgObject(0, playerHandle.get()) >= 0 &&
+				ctx->SetArgObject(1, menuHandle.get()) >= 0 &&
+				ctx->SetArgObject(2, argList.get()) >= 0 &&
 				ctx->Execute() == asEXECUTION_FINISHED;
 			const bool result = finished && ctx->GetReturnByte();
-			as_engine->ReturnContext(ctx);
-			pArgList->Release();
-			menuHandle->Release();
-			playerHandle->Release();
 			if (!finished)
 				return IEccoScriptSystem::Result::Error;
 			interp->SetObjectResult(interp->NewBooleanObject(result));
